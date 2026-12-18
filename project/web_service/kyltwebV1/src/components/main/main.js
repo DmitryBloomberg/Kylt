@@ -218,8 +218,10 @@ function Welcome() {
   const fullName = localStorage.getItem('fullName') || user || 'Культ';
   const firstName = (fullName || '').split(' ')[0];
   const [openCats, setOpenCats] = useState({});
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const toggle = (key) => setOpenCats(prev => ({ ...prev, [key]: !prev[key] }));
+  const closeMenu = () => setMobileMenuOpen(false);
 
   const logout = () => {
     localStorage.removeItem('user');
@@ -232,14 +234,25 @@ function Welcome() {
       <header className="w-header">
         <img src={logo} alt="Логотип КУЛЬТ" className="logo" />
         <a className="w-logo" href="#top">КУЛЬТ </a>
-        <nav className="w-nav">
-          <a href="#about">О нас <i className='bx bx-info-circle'></i></a>
-          <a href="#services">Услуги <i className='bx bx-receipt'></i></a>
-          <a href="#popular">Цены <i className='bx bx-purchase-tag-alt'></i></a>
-          <a href="#pricelist">Прайс <i className='bx bx-wallet'></i></a>
-          <a href="#contact">Контакты <i className='bx bxs-contact'></i></a>
+
+        {/* Бургер для мобильных */}
+        <button
+          type="button"
+          className={`w-burger ${mobileMenuOpen ? 'is-open' : ''}`}
+          aria-label="Меню"
+          aria-expanded={mobileMenuOpen}
+          onClick={() => setMobileMenuOpen(v => !v)}
+        >
+          <span /><span /><span />
+        </button>
+
+        <nav className={`w-nav ${mobileMenuOpen ? 'is-open' : ''}`}>
+          <a href="#about" onClick={closeMenu}>О нас <i className='bx bx-info-circle'></i></a>
+          <a href="#services" onClick={closeMenu}>Услуги <i className='bx bx-receipt'></i></a>
+          <a href="#popular" onClick={closeMenu}>Цены <i className='bx bx-purchase-tag-alt'></i></a>
+          <a href="#pricelist" onClick={closeMenu}>Прайс <i className='bx bx-wallet'></i></a>
+          <a href="#contact" onClick={closeMenu}>Контакты <i className='bx bxs-contact'></i></a>
         </nav>
-        {/*<button type="button" className="w-logout" onClick={logout}>Стать частью исскуства</button>*/}
       </header>
 
       <main id="top">
@@ -260,7 +273,6 @@ function Welcome() {
               с использованием премиальных материалов и строгим соблюдением норм безопасности.
             </p>
             <div className="w-btns">
-              {/* ОБНОВЛЕНО: Перенаправление в Telegram-бот для записи */}
               <a className="w-btn" href="https://t.me/Kylt_robot" target="_blank" rel="noopener noreferrer">
                 <span>Записаться</span>
               </a>
@@ -292,7 +304,7 @@ function Welcome() {
           ))}
         </section>
 
-        {/* ===== НОВЫЙ РАЗДЕЛ: О МАСТЕРСКОЙ ===== */}
+        {/* ===== О МАСТЕРСКОЙ ===== */}
         <section className="w-section w-about" id="about">
           <h2>Философия <em>КУЛЬТа</em></h2>
           <p className="w-pricelist-lead">
@@ -337,13 +349,12 @@ function Welcome() {
                 <a className='w-price-link' href="https://t.me/cult_beauty_workshop" target="_blank" rel="noopener noreferrer">
                   Наш Telegram канал <i className='bx bxs-megaphone'></i>
                 </a>
-                {/*<a href="#contact" className="w-price-link">Записаться →</a>*/}
               </li>
             ))}
           </ul>
         </section>
 
-        {/* ===== НОВЫЙ РАЗДЕЛ: ЭТАПЫ РАБОТЫ ===== */}
+        {/* ===== ЭТАПЫ РАБОТЫ ===== */}
         <section className="w-section w-steps" id="how-we-work">
           <h2>Путь к <em>совершенству</em></h2>
           <p className="w-pricelist-lead">Прозрачный и комфортный процесс от первого обращения до идеального результата</p>
@@ -390,7 +401,7 @@ function Welcome() {
           </div>
         </section>
 
-        {/* ===== ОБНОВЛЕННЫЙ РАЗДЕЛ: КОНТАКТЫ С КАРТОЙ ===== */}
+        {/* ===== КОНТАКТЫ С КАРТОЙ ===== */}
         <section className="w-section w-contact" id="contact">
           <div className="w-ring" aria-hidden="true" />
           <div className="w-ring w-ring-2" aria-hidden="true" />
