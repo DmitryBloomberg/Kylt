@@ -239,7 +239,7 @@ function Welcome() {
           <a href="#pricelist">Прайс <i className='bx bx-wallet'></i></a>
           <a href="#contact">Контакты <i className='bx bxs-contact'></i></a>
         </nav>
-        <button type="button" className="w-logout" onClick={logout}>Стать частью исскуства</button>
+        {/*<button type="button" className="w-logout" onClick={logout}>Стать частью исскуства</button>*/}
       </header>
 
       <main id="top">
@@ -260,7 +260,10 @@ function Welcome() {
               с использованием премиальных материалов и строгим соблюдением норм безопасности.
             </p>
             <div className="w-btns">
-              <a className="w-btn" href="#contact"><span>Записаться</span></a>
+              {/* ОБНОВЛЕНО: Перенаправление в Telegram-бот для записи */}
+              <a className="w-btn" href="https://t.me/Kylt_robot" target="_blank" rel="noopener noreferrer">
+                <span>Записаться</span>
+              </a>
               <a className="w-btn w-btn-o" href="#services"><span>Наши услуги</span></a>
             </div>
           </div>
@@ -302,15 +305,15 @@ function Welcome() {
             </div>
             <div className="w-advantages">
               <div className="w-adv-card">
-                <h4><i class='bx bx-show'></i> Абсолютная стерильность</h4>
+                <h4><i className='bx bx-show'></i> Абсолютная стерильность</h4>
                 <p>Трехэтапная дезинфекция, ПСО и стерилизация в автоклаве класса B. Все одноразовые материалы вскрываются при вас.</p>
               </div>
               <div className="w-adv-card">
-                <h4><i class='bx bx-show'></i> Премиум препараты</h4>
+                <h4><i className='bx bx-show'></i> Премиум препараты</h4>
                 <p>Работаем только с официальными дистрибьюторами. Сертифицированные филлеры, ботулотоксины и пигменты.</p>
               </div>
               <div className="w-adv-card">
-                <h4><i class='bx bx-show'></i> Забота о комфорте</h4>
+                <h4><i className='bx bx-show'></i> Забота о комфорте</h4>
                 <p>Атмосферный интерьер, расслабляющая музыка и бережное отношение к вашим ощущениям во время каждой процедуры.</p>
               </div>
             </div>
@@ -331,7 +334,10 @@ function Welcome() {
                   <span className="w-pprice">{p.price}</span>
                 </div>
                 <div className="w-price-line" />
-                <a href="#contact" className="w-price-link">Записаться →</a>
+                <a className='w-price-link' href="https://t.me/cult_beauty_workshop" target="_blank" rel="noopener noreferrer">
+                  Наш Telegram канал <i className='bx bxs-megaphone'></i>
+                </a>
+                {/*<a href="#contact" className="w-price-link">Записаться →</a>*/}
               </li>
             ))}
           </ul>
@@ -384,7 +390,7 @@ function Welcome() {
           </div>
         </section>
 
-                {/* ===== ОБНОВЛЕННЫЙ РАЗДЕЛ: КОНТАКТЫ С КАРТОЙ ===== */}
+        {/* ===== ОБНОВЛЕННЫЙ РАЗДЕЛ: КОНТАКТЫ С КАРТОЙ ===== */}
         <section className="w-section w-contact" id="contact">
           <div className="w-ring" aria-hidden="true" />
           <div className="w-ring w-ring-2" aria-hidden="true" />
@@ -397,7 +403,6 @@ function Welcome() {
           </div>
           
           <div className="w-contact-wrapper">
-
             <div className="w-map-container">
               <iframe 
                 title="Карта салона КУЛЬТ на Чечерском проезде"
@@ -418,12 +423,19 @@ function Welcome() {
         <span>© 2026 КУЛЬТ — мастерская красоты. Чечерский проезд, 122к1</span>
         <a href="#top">Наверх ↑</a>
       </footer>
+      
       <div className='contact_center'>
         <div className='main_text'>
           <h1>Контакты</h1>
-          <button className='w-logout'>Позвонить нам <i class='bx bxs-phone'></i></button>
-          <button className='w-logout'>Написать нам в Telegram <i class='bx bxl-telegram' ></i></button>
-          <button className='w-logout'>Наш Telegram канал <i class='bx bxs-megaphone'></i></button>
+          <a className='w-logout' href="tel:+79032867232">
+            Позвонить нам <i className='bx bxs-phone'></i>
+          </a>
+          <a className='w-logout' href="https://t.me/julia_parazyan" target="_blank" rel="noopener noreferrer">
+            Написать нам в Telegram <i className='bx bxl-telegram'></i>
+          </a>
+          <a className='w-logout' href="https://t.me/cult_beauty_workshop" target="_blank" rel="noopener noreferrer">
+            Наш Telegram канал <i className='bx bxs-megaphone'></i>
+          </a>
         </div>
       </div>
     </div>
