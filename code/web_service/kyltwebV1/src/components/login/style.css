@@ -1,0 +1,436 @@
+@import url('https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,500;1,400;1,500&family=Manrope:wght@200;300;400;500&display=swap');
+
+:root {
+  --bg: #ece8e6;
+  --ink: #161314;
+  --rouge: #8c3a3f;
+  --blush: #d8b8b3;
+  --mist: #cfc9c6;
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #121011;
+    --ink: #efe9e7;
+    --rouge: #d98388;
+    --blush: #3b2326;
+    --mist: #2b2527;
+    color-scheme: dark;
+  }
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: 'Manrope', system-ui, sans-serif;
+  font-weight: 300;
+}
+
+::selection { background: var(--rouge); color: var(--bg); }
+
+/* зерно плёнки */
+body::after {
+  content: '';
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 50;
+  opacity: 0.07;
+  mix-blend-mode: multiply;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence baseFrequency='.9' numOctaves='2'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)'/%3E%3C/svg%3E");
+}
+
+@media (prefers-color-scheme: dark) {
+  body::after { mix-blend-mode: screen; opacity: 0.05; }
+}
+
+.main-container {
+  position: relative;
+  min-height: 100vh;
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: 48px 20px;
+  overflow: hidden;
+  background:
+    radial-gradient(60% 50% at 50% 35%, color-mix(in srgb, var(--blush) 55%, transparent), transparent 70%),
+    var(--bg);
+}
+
+/* контурная надпись на фоне */
+.watermark {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  font: italic 400 clamp(140px, 26vw, 380px) / 1 'Cormorant Garamond', serif;
+  color: transparent;
+  -webkit-text-stroke: 1px color-mix(in srgb, var(--ink) 18%, transparent);
+  white-space: nowrap;
+  pointer-events: none;
+  animation: drift 40s ease-in-out infinite alternate;
+}
+
+@keyframes drift {
+  from { transform: translateX(0); }
+  to   { transform: translateX(-22vw); }
+}
+
+/* ===== layout: логотип + форма ===== */
+.login-layout {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  max-width: 960px;
+  position: relative;
+  min-height: 600px;
+}
+
+/* ===== логотип ===== */
+.logo-section {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%) scale(0.7);
+  opacity: 0;
+  transition: all 1s cubic-bezier(0.2, 0.7, 0.2, 1);
+  pointer-events: none;
+  z-index: 2;
+}
+
+.login-layout.show-logo .logo-section {
+  left: 10%;
+  opacity: 1;
+  transform: translate(-50%, -50%) scale(1);
+  pointer-events: auto;
+}
+
+.logo-wrapper {
+  position: relative;
+  width: 220px;
+  height: 220px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.logo-circle {
+  width: 200px;
+  height: 200px;
+  border-radius: 50%;
+  overflow: hidden;
+  box-shadow: 0 20px 60px -20px color-mix(in srgb, var(--ink) 40%, transparent);
+  background: #fff;
+  border: 2px solid var(--rouge);
+}
+
+.logo-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+/* вращающийся текст вокруг логотипа */
+.orbit-text {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 320px;
+  height: 320px;
+  transform: translate(-50%, -50%);
+  animation: rotateOrbit 28s linear infinite;
+  pointer-events: none;
+}
+
+@keyframes rotateOrbit {
+  from { transform: translate(-50%, -50%) rotate(0deg); }
+  to   { transform: translate(-50%, -50%) rotate(360deg); }
+}
+
+.orbit-text text {
+  font-family: 'Manrope', sans-serif;
+  font-size: 11px;
+  font-weight: 400;
+  letter-spacing: 0.22em;
+  text-transform: uppercase;
+  fill: var(--ink);
+  opacity: 0.85;
+}
+
+/* ===== форма ===== */
+.form-section {
+  transition: transform 1s cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+
+.login-layout.show-logo .form-section {
+  transform: translateX(20%);
+}
+
+/* ===== арочная карточка ===== */
+.login-card {
+  position: relative;
+  z-index: 1;
+  width: min(100%, 440px);
+  padding: 10px;
+  border-radius: 210px 210px 10px 10px;
+  border: 1px solid var(--rouge);
+  animation: rise 1s cubic-bezier(0.2, 0.7, 0.2, 1) both;
+}
+
+@keyframes rise {
+  from { opacity: 0; transform: translateY(24px); }
+  to   { opacity: 1; transform: none; }
+}
+
+.arch-frame {
+  border-radius: 200px 200px 6px 6px;
+  padding: 72px 40px 44px;
+  background: color-mix(in srgb, var(--bg) 78%, transparent);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: 0 30px 60px -30px color-mix(in srgb, var(--ink) 35%, transparent);
+}
+
+.login-head { text-align: center; margin-bottom: 24px; }
+
+.eyebrow {
+  display: block;
+  font-size: 11px;
+  font-weight: 400;
+  letter-spacing: 0.32em;
+  text-transform: uppercase;
+  opacity: 0.65;
+}
+
+.login-head h1 {
+  margin: 14px 0 10px;
+  font: 500 clamp(34px, 8vw, 44px) / 1.05 'Cormorant Garamond', serif;
+  letter-spacing: 0.01em;
+}
+
+.login-head h1 em { font-style: italic; color: var(--rouge); }
+
+.ornament { color: var(--rouge); font-size: 14px; }
+
+/* ===== форма поля ===== */
+.form-group { margin-bottom: 26px; }
+
+.form-group label {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 11px;
+  font-weight: 400;
+  letter-spacing: 0.22em;
+  text-transform: uppercase;
+  opacity: 0.7;
+}
+
+.form-group input {
+  width: 100%;
+  padding: 10px 0;
+  border: 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--ink) 45%, transparent);
+  border-radius: 0;
+  background: transparent;
+  color: var(--ink);
+  font: 300 16px 'Manrope', sans-serif;
+  outline: none;
+  transition: border-color 0.4s, box-shadow 0.4s;
+}
+
+.form-group input::placeholder { color: var(--ink); opacity: 0.35; }
+
+.form-group input:focus {
+  border-bottom-color: var(--rouge);
+  box-shadow: 0 1px 0 0 var(--rouge);
+}
+
+.password-wrap { position: relative; }
+.password-wrap input { padding-right: 84px; }
+
+.toggle-pass {
+  position: absolute;
+  right: 0;
+  bottom: 8px;
+  padding: 4px 0;
+  border: 0;
+  background: none;
+  color: var(--rouge);
+  font: 400 11px 'Manrope', sans-serif;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
+.toggle-pass:hover { text-decoration: underline; text-underline-offset: 4px; }
+
+.toggle-pass:focus-visible,
+.submit-btn:focus-visible { outline: 2px solid var(--rouge); outline-offset: 3px; }
+
+.error {
+  min-height: 20px;
+  margin: -8px 0 14px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--rouge);
+  animation: fade 0.4s;
+}
+
+@keyframes fade { from { opacity: 0; } to { opacity: 1; } }
+
+/* ===== кнопка ===== */
+.submit-btn {
+  position: relative;
+  width: 100%;
+  padding: 16px;
+  overflow: hidden;
+  border: 1px solid var(--ink);
+  border-radius: 99px;
+  background: var(--ink);
+  color: var(--bg);
+  font: 400 12px 'Manrope', sans-serif;
+  letter-spacing: 0.3em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition: background 0.5s, border-color 0.5s, color 0.5s;
+}
+
+.submit-btn span { position: relative; z-index: 1; }
+
+.submit-btn::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(100deg, transparent 30%, rgba(255, 255, 255, 0.35) 50%, transparent 70%);
+  transform: translateX(-120%);
+  transition: transform 0.8s;
+}
+
+.submit-btn:hover { background: var(--rouge); border-color: var(--rouge); color: #fff; }
+.submit-btn:hover::after { transform: translateX(120%); }
+.submit-btn:active { transform: scale(0.99); }
+
+/* ===== регистрация ===== */
+.arch-frame.is-register { padding-top: 64px; }
+
+.tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  margin-bottom: 30px;
+  border-bottom: 1px solid color-mix(in srgb, var(--ink) 20%, transparent);
+}
+
+.tabs button {
+  position: relative;
+  padding: 12px 0;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font: 400 11px 'Manrope', sans-serif;
+  letter-spacing: 0.24em;
+  text-transform: uppercase;
+  opacity: 0.5;
+  cursor: pointer;
+  transition: opacity 0.3s;
+}
+
+.tabs button:hover { opacity: 0.85; }
+.tabs button.active { opacity: 1; }
+
+.tabs button::after {
+  content: '';
+  position: absolute;
+  left: 0; right: 0; bottom: -1px;
+  height: 1px;
+  background: var(--rouge);
+  transform: scaleX(0);
+  transition: transform 0.5s;
+}
+
+.tabs button.active::after { transform: scaleX(1); }
+.tabs button:focus-visible { outline: 2px solid var(--rouge); outline-offset: 2px; }
+
+.name-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 22px;
+}
+
+.switch-line {
+  margin: 24px 0 0;
+  text-align: center;
+  font-size: 13px;
+  opacity: 0.8;
+}
+
+.switch-line button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--rouge);
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+  cursor: pointer;
+}
+
+/* ===== адаптив ===== */
+@media (max-width: 480px) {
+  .arch-frame { padding: 60px 26px 36px; }
+  .name-row { grid-template-columns: 1fr; gap: 0; }
+}
+
+@media (max-width: 768px) {
+  .login-layout {
+    flex-direction: column;
+    min-height: auto;
+    padding: 20px 0;
+  }
+
+  .logo-section {
+    position: relative;
+    left: auto !important;
+    top: auto !important;
+    transform: none !important;
+    margin-bottom: 24px;
+    opacity: 0;
+  }
+
+  .login-layout.show-logo .logo-section {
+    left: auto !important;
+    opacity: 1;
+    transform: none !important;
+  }
+
+  .form-section {
+    transform: none !important;
+  }
+
+  .login-layout.show-logo .form-section {
+    transform: none !important;
+  }
+
+  .orbit-text {
+    width: 280px;
+    height: 280px;
+  }
+
+  .logo-wrapper {
+    width: 180px;
+    height: 180px;
+  }
+
+  .logo-circle {
+    width: 160px;
+    height: 160px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::after { animation: none !important; transition: none !important; }
+}
