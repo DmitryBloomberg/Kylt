@@ -4,6 +4,7 @@ const path = require('path');
 const os = require('os');
 
 const PORT = process.env.PORT || 3000;
+const HOST = process.env.HOST || '0.0.0.0';
 const BUILD = path.join(__dirname, 'build');
 
 const MIME = {
@@ -31,7 +32,7 @@ http.createServer((req,res)=>{
   const idx = path.join(BUILD,'index.html');
   if(fs.existsSync(idx)) return send(res,idx);
   res.writeHead(500); res.end('build/index.html not found');
-}).listen(PORT, '0.0.0.0', async ()=>{
+}).listen(PORT, HOST, async ()=>{
 
   console.log('========================================');
   console.log('  Сайт запущен. Открывай по ссылкам ниже:');

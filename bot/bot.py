@@ -16,12 +16,13 @@ from aiogram.types import (
 )
 
 # ==================== НАСТРОЙКИ ====================
-BOT_TOKEN = "YOUR_BOT_TOKEN_HERE"
-ADMIN_ID = 123456789  # <-- Введите Telegram ID админа
-SERVICES_FILE = "./services.json"
-USERS_DIR = "./users"
-APPOINTMENTS_FILE = "./appointments.json"
-STATS_FILE = "./stats.json"
+BOT_TOKEN = os.environ.get("BOT_TOKEN", "YOUR_BOT_TOKEN_HERE")
+ADMIN_ID = int(os.environ.get("ADMIN_ID", "123456789"))  # Telegram ID админа (задаётся install.sh)
+DATA_DIR = os.environ.get("KYLT_DATA_DIR", ".")
+SERVICES_FILE = os.path.join(DATA_DIR, "services.json")
+USERS_DIR = os.path.join(DATA_DIR, "users")
+APPOINTMENTS_FILE = os.path.join(DATA_DIR, "appointments.json")
+STATS_FILE = os.path.join(DATA_DIR, "stats.json")
 
 os.makedirs(USERS_DIR, exist_ok=True)
 
