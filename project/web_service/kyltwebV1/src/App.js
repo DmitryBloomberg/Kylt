@@ -1,4 +1,4 @@
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+import { BrowserRouter, Routes, Route } from 'react-router-dom';
 import Main from './components/main/main';
 import Login from './components/login/Main';
 
@@ -9,13 +9,13 @@ import MakarenkoKristina from './components/job/makarenko-kristina';
 import DavydovaLiana from './components/job/davydova-liana';
 import ParazyanYulia from './components/job/parazyan-yulia';
 import ZagirovaAisha from './components/job/zagirova-aisha';
+import BabichevaAlena from './components/job/babicheva-alena';
 
 function App() {
   return (
-    <BrowserRouter> {/* <-- Добавили обёртку здесь */}
+    <BrowserRouter>
       <div className="App">
         <Routes>
-          {/*<Route path="/" element={<Navigate to="/login" replace />} />*/}
           <Route path="/" element={<Main />} />
           <Route path="/login" element={<Login />} />
 
@@ -26,6 +26,7 @@ function App() {
           <Route path="/team/davydova-liana" element={<DavydovaLiana />} />
           <Route path="/team/parazyan-yulia" element={<ParazyanYulia />} />
           <Route path="/team/zagirova-aisha" element={<ZagirovaAisha />} />
+          <Route path="/team/babicheva-alena" element={<BabichevaAlena />} />
         </Routes>
       </div>
     </BrowserRouter>
