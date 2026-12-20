@@ -27,11 +27,12 @@ command -v apt-get >/dev/null || die "Нужна система на базе De
   || die "Запускайте install.sh из корня проекта (рядом с папками bot/ и project/)."
 
 # ---------- значения по умолчанию из прошлой установки ----------
-OLD_TOKEN=""; OLD_ADMIN=""; OLD_DOMAIN=""
+OLD_TOKEN=""; OLD_ADMIN=""; OLD_DOMAIN=""; OLD_YC=""
 if [[ -f "$ENV_FILE" ]]; then
   OLD_TOKEN=$(grep -E '^BOT_TOKEN=' "$ENV_FILE" | cut -d= -f2- || true)
   OLD_ADMIN=$(grep -E '^ADMIN_ID='  "$ENV_FILE" | cut -d= -f2- || true)
   OLD_DOMAIN=$(grep -E '^DOMAIN='   "$ENV_FILE" | cut -d= -f2- || true)
+  OLD_YC=$(grep -E '^YC_BOOKING_KEY=' "$ENV_FILE" | cut -d= -f2- || true)
   warn "Найдена прошлая установка — Enter оставит прежнее значение."
 fi
 
@@ -61,6 +62,14 @@ while true; do
   [[ "$ADMIN_ID" =~ ^[0-9]{5,15}$ ]] && break
   warn "Telegram ID — это только цифры. Повторите."; ADMIN_ID=""
 done
+
+YC_BOOKING_KEY="${YC_BOOKING_KEY:-}"
+if [[ -z "$YC_BOOKING_KEY" ]]; then
+  echo "Ключ онлайн-записи YCLIENTS: YCLIENTS → Онлайн-запись → настройки формы → вкладка «API-ключ» → «Создать API-ключ» (начинается с ag_bk_pub_)."
+  read -rp "Ключ онлайн-записи${OLD_YC:+ [Enter — оставить прежний]}: " YC_BOOKING_KEY
+  YC_BOOKING_KEY="${YC_BOOKING_KEY:-$OLD_YC}"
+fi
+[[ "$YC_BOOKING_KEY" == ag_bk_pub_* ]] || warn "Ключ пустой или без префикса ag_bk_pub_ — запись в боте работать не будет, пока его не задать в $ENV_FILE."
 
 DOMAIN="${DOMAIN:-}"
 while true; do
@@ -120,6 +129,10 @@ BOT_TOKEN=$BOT_TOKEN
 ADMIN_ID=$ADMIN_ID
 DOMAIN=$DOMAIN
 KYLT_DATA_DIR=$DATA_DIR
+YC_BOOKING_KEY=$YC_BOOKING_KEY
+YC_COMPANY_ID=${YC_COMPANY_ID:-1720345}
+YC_FORM_ID=${YC_FORM_ID:-1952844}
+YC_PHONE=${YC_PHONE:-+79919897678}
 ENV
 chown root:kylt "$ENV_FILE"; chmod 640 "$ENV_FILE"
 umask 022
@@ -248,5 +261,5 @@ cat <<INFO
   nano $ENV_FILE                    # токен / ID админа (затем перезапустить бота)
 
 Данные бота (клиенты, записи, статистика): $DATA_DIR
-Админ-панель в боте: команда /admin (только для ID $ADMIN_ID).
+Проверка связи бота с YCLIENTS: команда /status (только для ID $ADMIN_ID).
 INFO
