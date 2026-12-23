@@ -16,7 +16,7 @@ import './style.css';
 /* ==========================================================
    Контент и константы
    ========================================================== */
-const TG_BOT = 'https://t.me/Kylt_robot';
+const Web = 'https://n1952844.yclients.ru';
 const TG_PERSONAL = 'https://t.me/julia_parazyan';
 const TG_CHANNEL = 'https://t.me/cult_beauty_workshop';
 const PHONE = 'tel:+79032867232';
@@ -400,7 +400,7 @@ function Welcome() {
               премиальных материалов и строгим соблюдением норм безопасности.
             </p>
             <div className="w-btns">
-              <a className="w-btn" href={TG_BOT} {...EXTERNAL}>
+              <a className="w-btn" href={Web} {...EXTERNAL}>
                 <span>Записаться</span>
               </a>
               <a className="w-btn w-btn-o" href="#services">
