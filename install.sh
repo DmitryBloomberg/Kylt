@@ -3,6 +3,7 @@
 #  Kylt — установщик (Ubuntu 20.04+ / Debian 11+), запускать от root:
 #      sudo bash install.sh
 #  Ставит зависимости, спрашивает токен бота / Telegram ID админа / домен,
+#  ключи Platega и данные панели Remnawave,
 #  выпускает SSL-сертификат (Let's Encrypt) и настраивает автозапуск
 #  бота и сайта через systemd (работают после перезагрузки сервера).
 #
@@ -27,14 +28,35 @@ command -v apt-get >/dev/null || die "Нужна система на базе De
   || die "Запускайте install.sh из корня проекта (рядом с папками bot/ и project/)."
 
 # ---------- значения по умолчанию из прошлой установки ----------
-OLD_TOKEN=""; OLD_ADMIN=""; OLD_DOMAIN=""; OLD_YC=""
-if [[ -f "$ENV_FILE" ]]; then
-  OLD_TOKEN=$(grep -E '^BOT_TOKEN=' "$ENV_FILE" | cut -d= -f2- || true)
-  OLD_ADMIN=$(grep -E '^ADMIN_ID='  "$ENV_FILE" | cut -d= -f2- || true)
-  OLD_DOMAIN=$(grep -E '^DOMAIN='   "$ENV_FILE" | cut -d= -f2- || true)
-  OLD_YC=$(grep -E '^YC_BOOKING_KEY=' "$ENV_FILE" | cut -d= -f2- || true)
-  warn "Найдена прошлая установка — Enter оставит прежнее значение."
-fi
+# читает значение из старого конфига, снимая кавычки и экранирование
+old() {
+  [[ -f "$ENV_FILE" ]] || return 0
+  local v
+  v=$(grep -E "^$1=" "$ENV_FILE" | tail -n1 | cut -d= -f2- || true)
+  if [[ "$v" == \"*\" ]]; then
+    v="${v:1:${#v}-2}"; v=$(printf '%s' "$v" | sed 's/\\\(.\)/\1/g')
+  fi
+  printf '%s' "$v"
+}
+OLD_TOKEN=$(old BOT_TOKEN); OLD_ADMIN=$(old ADMIN_ID); OLD_DOMAIN=$(old DOMAIN)
+OLD_MERCHANT=$(old PLATEGA_MERCHANT_ID); OLD_SECRET=$(old PLATEGA_SECRET)
+OLD_PANEL=$(old REMNAWAVE_URL); OLD_PANEL_TOKEN=$(old REMNAWAVE_TOKEN); OLD_SQUADS=$(old REMNAWAVE_SQUADS)
+[[ -f "$ENV_FILE" ]] && warn "Найдена прошлая установка — Enter оставит прежнее значение."
+
+# ask ПЕРЕМЕННАЯ "Вопрос" "прежнее значение" [secret]
+ask() {
+  local name="$1" prompt="$2" prev="$3" secret="${4:-}" val="${!1:-}"
+  while [[ -z "$val" ]]; do
+    if [[ -n "$secret" ]]; then
+      read -rsp "$prompt${prev:+ [Enter — оставить прежний]}: " val || die "Нет ввода для $name"; echo
+    else
+      read -rp "$prompt${prev:+ [$prev]}: " val || die "Нет ввода для $name"
+    fi
+    val="${val:-$prev}"
+  done
+  val="$(printf '%s' "$val" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+  printf -v "$name" '%s' "$val"
+}
 
 # ---------- вопросы ----------
 echo; echo "${B}=== Настройка Kylt ===${N}"
@@ -63,14 +85,19 @@ while true; do
   warn "Telegram ID — это только цифры. Повторите."; ADMIN_ID=""
 done
 
-YC_BOOKING_KEY="${YC_BOOKING_KEY:-}"
-if [[ -z "$YC_BOOKING_KEY" ]]; then
-  echo "Ключ онлайн-записи YCLIENTS: YCLIENTS → Онлайн-запись → настройки формы → вкладка «API-ключ» → «Создать API-ключ» (начинается с ag_bk_pub_)."
-  read -rp "Ключ онлайн-записи${OLD_YC:+ [Enter — оставить прежний]}: " YC_BOOKING_KEY
-  YC_BOOKING_KEY="${YC_BOOKING_KEY:-$OLD_YC}"
-fi
-[[ "$YC_BOOKING_KEY" == ag_bk_pub_* ]] || warn "Ключ пустой или без префикса ag_bk_pub_ — запись в боте работать не будет, пока его не задать в $ENV_FILE."
+echo; echo "${B}--- Оплата Platega ---${N}"
+PLATEGA_MERCHANT_ID="${PLATEGA_MERCHANT_ID:-}"; PLATEGA_SECRET="${PLATEGA_SECRET:-}"
+ask PLATEGA_MERCHANT_ID "Merchant ID" "$OLD_MERCHANT"
+ask PLATEGA_SECRET "Секретный ключ" "$OLD_SECRET" secret
 
+echo; echo "${B}--- Панель Remnawave ---${N}"
+REMNAWAVE_DOMAIN="${REMNAWAVE_DOMAIN:-}"; REMNAWAVE_TOKEN="${REMNAWAVE_TOKEN:-}"
+ask REMNAWAVE_DOMAIN "Домен панели (например, panel.example.com)" "${OLD_PANEL#https://}"
+ask REMNAWAVE_TOKEN "API-токен (панель → настройки → API Tokens)" "$OLD_PANEL_TOKEN" secret
+REMNAWAVE_DOMAIN="${REMNAWAVE_DOMAIN#http://}"; REMNAWAVE_DOMAIN="${REMNAWAVE_DOMAIN#https://}"
+REMNAWAVE_URL="https://${REMNAWAVE_DOMAIN%%/*}"
+
+echo; echo "${B}--- Сайт ---${N}"
 DOMAIN="${DOMAIN:-}"
 while true; do
   if [[ -z "$DOMAIN" ]]; then
@@ -100,6 +127,45 @@ apt-get install -y --no-install-recommends \
 NODE_BIN="$(command -v node || command -v nodejs)" || die "Node.js не установился."
 info "Node.js: $("$NODE_BIN" -v), Python: $(python3 --version | cut -d' ' -f2)"
 
+# ---------- проверка доступов ----------
+# заголовки передаются через stdin, чтобы ключи не были видны в списке процессов
+info "Проверяю ключи Platega…"
+if ! printf 'header = "X-MerchantId: %s"\nheader = "X-Secret: %s"\n' "$PLATEGA_MERCHANT_ID" "$PLATEGA_SECRET" \
+     | curl -fsS --max-time 15 -K - -o /dev/null https://app.platega.io/balance/all; then
+  warn "Platega не подтвердила ключи. Проверьте Merchant ID и секрет."
+fi
+
+info "Проверяю панель Remnawave…"
+REMNAWAVE_SQUADS="${REMNAWAVE_SQUADS:-}"
+if SQUADS_JSON=$(printf 'header = "Authorization: Bearer %s"\n' "$REMNAWAVE_TOKEN" \
+     | curl -fsS --max-time 15 -K - "$REMNAWAVE_URL/api/internal-squads"); then
+  SQUADS=$(printf '%s' "$SQUADS_JSON" | python3 -c '
+import json, sys
+for s in json.load(sys.stdin)["response"]["internalSquads"]:
+    print(s["uuid"] + " " + s["name"])' 2>/dev/null || true)
+  if [[ -z "$SQUADS" ]]; then
+    warn "В панели нет внутренних сквадов: ключи будут без серверов. Создайте сквад в панели."
+  elif [[ -z "$REMNAWAVE_SQUADS" ]]; then
+    echo "Какие сквады выдавать покупателям?"
+    awk '{n=NR; $1=""; print "  " n ")" $0}' <<<"$SQUADS"
+    read -rp "Номера через пробел [Enter — ${OLD_SQUADS:+оставить прежний выбор}${OLD_SQUADS:-все}]: " PICK || PICK=""
+    if [[ -z "$PICK" ]]; then
+      REMNAWAVE_SQUADS="$OLD_SQUADS"
+    else
+      for n in ${PICK//,/ }; do
+        [[ "$n" =~ ^[0-9]+$ ]] || die "Ожидался номер сквада, а не '$n'."
+        uuid=$(sed -n "${n}p" <<<"$SQUADS" | cut -d' ' -f1)
+        [[ -n "$uuid" ]] || die "Сквада с номером $n нет."
+        REMNAWAVE_SQUADS="${REMNAWAVE_SQUADS:+$REMNAWAVE_SQUADS,}$uuid"
+      done
+    fi
+  fi
+else
+  warn "Панель $REMNAWAVE_URL не отвечает или не принимает токен. Проверьте домен и токен."
+  warn "Если панель закрыта дополнительной защитой (cookie, Caddy-авторизация), бот к ней не подключится."
+  REMNAWAVE_SQUADS="${REMNAWAVE_SQUADS:-$OLD_SQUADS}"
+fi
+
 # ---------- файлы проекта ----------
 info "Копирую проект в $APP_DIR …"
 mkdir -p "$APP_DIR" "$DATA_DIR/users" "$(dirname "$ENV_FILE")"
@@ -108,8 +174,6 @@ rsync -a --delete \
   --exclude 'kyltwebV1' \
   "$SRC_DIR/bot" "$SRC_DIR/project" "$APP_DIR/"
 
-# Прайс для бота (не затираем, если админ уже правил)
-[[ -f "$DATA_DIR/services.json" ]] || cp "$SRC_DIR/project/data_service/price.json" "$DATA_DIR/services.json"
 
 # Отдельный пользователь без прав root
 id kylt >/dev/null 2>&1 || useradd --system --home "$APP_DIR" --shell /usr/sbin/nologin kylt
@@ -124,16 +188,22 @@ chown -R kylt:kylt "$APP_DIR/.venv"
 
 # ---------- конфиг ----------
 umask 077
-cat > "$ENV_FILE" <<ENV
-BOT_TOKEN=$BOT_TOKEN
-ADMIN_ID=$ADMIN_ID
-DOMAIN=$DOMAIN
-KYLT_DATA_DIR=$DATA_DIR
-YC_BOOKING_KEY=$YC_BOOKING_KEY
-YC_COMPANY_ID=${YC_COMPANY_ID:-1720345}
-YC_FORM_ID=${YC_FORM_ID:-1952844}
-YC_PHONE=${YC_PHONE:-+79919897678}
-ENV
+# значения в кавычках: так systemd не исказит спецсимволы в ключах
+put() {
+  local v="${2//\\/\\\\}"
+  printf '%s="%s"\n' "$1" "${v//\"/\\\"}"
+}
+{
+  put BOT_TOKEN "$BOT_TOKEN"
+  put ADMIN_ID "$ADMIN_ID"
+  put DOMAIN "$DOMAIN"
+  put KYLT_DATA_DIR "$DATA_DIR"
+  put PLATEGA_MERCHANT_ID "$PLATEGA_MERCHANT_ID"
+  put PLATEGA_SECRET "$PLATEGA_SECRET"
+  put REMNAWAVE_URL "$REMNAWAVE_URL"
+  put REMNAWAVE_TOKEN "$REMNAWAVE_TOKEN"
+  put REMNAWAVE_SQUADS "$REMNAWAVE_SQUADS"
+} > "$ENV_FILE"
 chown root:kylt "$ENV_FILE"; chmod 640 "$ENV_FILE"
 umask 022
 
@@ -257,9 +327,8 @@ cat <<INFO
   journalctl -u kylt-bot -f         # логи бота
   journalctl -u kylt-web -f         # логи сайта
   systemctl restart kylt-bot        # перезапуск бота
-  nano $DATA_DIR/services.json      # прайс бота (затем перезапустить бота)
-  nano $ENV_FILE                    # токен / ID админа (затем перезапустить бота)
+  nano $ENV_FILE                    # токены и ключи (затем перезапустить бота)
 
-Данные бота (клиенты, записи, статистика): $DATA_DIR
-Проверка связи бота с YCLIENTS: команда /status (только для ID $ADMIN_ID).
+Заказы VPN: $DATA_DIR/vpn.db
+Сообщения об оплатах и ошибках выдачи получает ID $ADMIN_ID (нажмите /start в боте).
 INFO
