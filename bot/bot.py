@@ -23,11 +23,13 @@ from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import CommandStart
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (
     BotCommand, CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message,
 )
 
-log = logging.getLogger("kylt")
+log = logging.getLogger("KYLT")
 
 # ============================ НАСТРОЙКИ ============================
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "")
@@ -55,11 +57,20 @@ WELCOME = (
 
 # код тарифа: (название, месяцев, цена в рублях)
 TARIFFS = {
-    "1m": ("1 Месяц", 1, 100),
+    "1m": ("1 Месяц", 1, 200),
     "3m": ("3 Месяца", 3, 299),
     "5m": ("5 Месяцев", 5, 499),
     "1y": ("1 Год", 12, 1067),
 }
+
+# промокод: скидка в процентах; число активаций не ограничено
+PROMO_CODES = {"kylt": 50}
+
+SUPPORT = "@DmitryBloomberg"
+
+
+class Promo(StatesGroup):
+    waiting = State()   # ждём, что клиент напишет промокод
 
 
 # ============================ БАЗА ============================
@@ -77,8 +88,11 @@ CREATE TABLE IF NOT EXISTS orders(
     created_at REAL NOT NULL,
     next_check REAL NOT NULL DEFAULT 0,
     target_expire REAL,
-    admin_warned INTEGER NOT NULL DEFAULT 0)
+    admin_warned INTEGER NOT NULL DEFAULT 0,
+    amount INTEGER)                           -- сумма к оплате с учётом скидки
 """)
+if "amount" not in [c[1] for c in db.execute("PRAGMA table_info(orders)")]:
+    db.execute("ALTER TABLE orders ADD COLUMN amount INTEGER")
 db.commit()
 
 
@@ -199,8 +213,25 @@ def vpn_kb():
 
 def key_text(user: dict, title: str) -> str:
     until = datetime.fromtimestamp(parse_iso(user["expireAt"]), timezone.utc)
-    return (f"{title}\n\nВаш ключ (ссылка-подписка):\n<code>{html.escape(user['subscriptionUrl'])}</code>\n\n"
-            f"Действует до {until:%d.%m.%Y}.\nСкопируйте ссылку и добавьте её в VPN-приложение.")
+    return (f"{title}\n\n"
+            f"🔑 <b>Ваш ключ.</b> Нажмите на него один раз — он скопируется:\n"
+            f"<code>{html.escape(user['subscriptionUrl'])}</code>\n\n"
+            f"📅 Действует до {until:%d.%m.%Y}.\n\n"
+            "📲 <b>Как включить VPN</b>\n"
+            "Внесите ссылку из буфера обмена в VPN-приложение: INCY или Happ.\n\n"
+            "1️⃣ Откройте на телефоне App Store (iPhone) или Google Play (Android).\n"
+            "2️⃣ Напишите в поиске <b>Happ</b> или <b>INCY</b> и установите приложение. "
+            "Достаточно одного из двух.\n"
+            "3️⃣ Вернитесь в этот чат и <b>один раз нажмите на ключ</b> выше. "
+            "Так он скопируется (попадёт в буфер обмена).\n"
+            "4️⃣ Откройте приложение Happ или INCY.\n"
+            "5️⃣ Нажмите <b>➕</b>.\n"
+            "6️⃣ Выберите <b>«Вставить из буфера обмена»</b> (в INCY — <b>«Добавить из буфера»</b>). "
+            "Если телефон спросит, можно ли вставить, — нажмите <b>«Разрешить»</b>.\n"
+            "7️⃣ Выберите любой сервер из списка и нажмите <b>большую кнопку включения</b>.\n"
+            "8️⃣ Если телефон спросит про настройки VPN — нажмите <b>«Разрешить»</b>.\n\n"
+            "✅ <b>Готово, VPN работает!</b>\n\n"
+            f"🆘 Возникли трудности с подключением? Поддержка: {SUPPORT}")
 
 
 # ============================ ОПЛАТА ============================
@@ -243,6 +274,7 @@ async def process(bot: Bot, order_id: int) -> str:
         run("UPDATE orders SET status='done' WHERE id=?", order_id)
     await notify(bot, order["tg_id"], key_text(user, "✅ Оплата получена!"), main_kb())
     name, _, price = TARIFFS[order["tariff"]]
+    price = order["amount"] or price
     if ADMIN_ID:
         await notify(bot, ADMIN_ID, f"💰 Оплата VPN: {name}, {price} ₽, клиент {order['tg_id']}")
     return "done"
@@ -275,7 +307,8 @@ router.message.filter(F.chat.type == "private")
 
 
 @router.message(CommandStart())
-async def cmd_start(message: Message):
+async def cmd_start(message: Message, state: FSMContext):
+    await state.clear()
     await message.answer(WELCOME, reply_markup=main_kb())
 
 
@@ -288,45 +321,100 @@ async def show(callback: CallbackQuery, text: str, markup: InlineKeyboardMarkup)
 
 
 @router.callback_query(F.data == "vpn")
-async def show_vpn(callback: CallbackQuery):
+async def show_vpn(callback: CallbackQuery, state: FSMContext):
+    await state.clear()
     await callback.answer()
     await show(callback, "Выберите тариф VPN:", vpn_kb())
 
 
 @router.callback_query(F.data.startswith("tariff:"))
-async def choose_tariff(callback: CallbackQuery, bot: Bot):
+async def choose_tariff(callback: CallbackQuery, state: FSMContext):
     await callback.answer()
     code = callback.data.split(":", 1)[1]
     if code not in TARIFFS:
         return
     name, _, price = TARIFFS[code]
-    uid = callback.from_user.id
-    # повторное нажатие в течение 10 минут не плодит новые счета
-    order = one("SELECT * FROM orders WHERE tg_id=? AND tariff=? AND status='pending' AND created_at>?",
-                uid, code, time.time() - 600)
-    if not order:
-        try:
-            me = await bot.me()
-            back = f"https://t.me/{me.username}"
-            data = await platega("POST", "/v2/transaction/process", {
-                "paymentDetails": {"amount": price, "currency": "RUB"},
-                "description": f"VPN, {name}",
-                "return": back, "failedUrl": back,
-                "payload": f"{uid}:{code}",
-                "metadata": {"userId": str(uid)},
-            })
-            tx, url = data["transactionId"], data.get("url") or data["redirect"]
-        except (APIError, KeyError) as e:
-            log.error("создание платежа: %s", e)
-            await callback.message.answer("Не получилось создать платёж. Попробуйте позже.")
-            return
-        cur = run("INSERT INTO orders(tg_id,tariff,transaction_id,pay_url,created_at) VALUES(?,?,?,?,?)",
-                  uid, code, tx, url, time.time())
-        order = one("SELECT * FROM orders WHERE id=?", cur.lastrowid)
-    await show(callback, f"Тариф: {name} — {price} рублей.\n\nПосле оплаты ключ придёт сюда автоматически.",
-               kb([btn("💳 Оплатить", url=order["pay_url"])],
-                  [btn("🔄 Проверить оплату", f"check:{order['id']}")],
+    await state.set_state(Promo.waiting)
+    await state.update_data(tariff=code)
+    await show(callback, f"Тариф: {name} — {price} рублей.\n\n"
+                         "🎁 Есть промокод? Напишите его сюда сообщением.\n"
+                         "Нет промокода — нажмите кнопку ниже.",
+               kb([btn(f"Без промокода — {price} рублей", f"pay:{code}")],
                   [btn("⬅️ Назад", "vpn")]))
+
+
+async def get_order(bot: Bot, uid: int, code: str, amount: int):
+    """Возвращает неоплаченный счёт на ту же сумму или создаёт новый. None — ошибка Platega."""
+    # повторное нажатие в течение 10 минут не плодит новые счета
+    order = one("SELECT * FROM orders WHERE tg_id=? AND tariff=? AND amount=? AND status='pending' "
+                "AND created_at>?", uid, code, amount, time.time() - 600)
+    if order:
+        return order
+    try:
+        me = await bot.me()
+        back = f"https://t.me/{me.username}"
+        data = await platega("POST", "/v2/transaction/process", {
+            "paymentDetails": {"amount": amount, "currency": "RUB"},
+            "description": f"VPN, {TARIFFS[code][0]}",
+            "return": back, "failedUrl": back,
+            "payload": f"{uid}:{code}",
+            "metadata": {"userId": str(uid)},
+        })
+        tx, url = data["transactionId"], data.get("url") or data["redirect"]
+    except (APIError, KeyError) as e:
+        log.error("создание платежа: %s", e)
+        return None
+    cur = run("INSERT INTO orders(tg_id,tariff,transaction_id,pay_url,created_at,amount) VALUES(?,?,?,?,?,?)",
+              uid, code, tx, url, time.time(), amount)
+    return one("SELECT * FROM orders WHERE id=?", cur.lastrowid)
+
+
+def pay_kb(order):
+    return kb([btn("💳 Оплатить", url=order["pay_url"])],
+              [btn("🔄 Проверить оплату", f"check:{order['id']}")],
+              [btn("⬅️ Назад", "vpn")])
+
+
+@router.callback_query(F.data.startswith("pay:"))
+async def pay_full(callback: CallbackQuery, bot: Bot, state: FSMContext):
+    await state.clear()
+    await callback.answer()
+    code = callback.data.split(":", 1)[1]
+    if code not in TARIFFS:
+        return
+    name, _, price = TARIFFS[code]
+    order = await get_order(bot, callback.from_user.id, code, price)
+    if not order:
+        await callback.message.answer("Не получилось создать платёж. Попробуйте позже.")
+        return
+    await show(callback, f"Тариф: {name} — {price} рублей.\n\nПосле оплаты ключ придёт сюда автоматически.",
+               pay_kb(order))
+
+
+@router.message(Promo.waiting, F.text)
+async def enter_promo(message: Message, bot: Bot, state: FSMContext):
+    code = (await state.get_data()).get("tariff")
+    if code not in TARIFFS:
+        await state.clear()
+        await message.answer("Выберите тариф VPN:", reply_markup=vpn_kb())
+        return
+    name, _, price = TARIFFS[code]
+    discount = PROMO_CODES.get(message.text.strip().casefold())
+    if discount is None:
+        await message.answer("❌ Такого промокода нет. Проверьте буквы и напишите ещё раз "
+                             "или оплатите без промокода.",
+                             reply_markup=kb([btn(f"Без промокода — {price} рублей", f"pay:{code}")],
+                                             [btn("⬅️ Назад", "vpn")]))
+        return
+    amount = price * (100 - discount) // 100   # копейки округляются в пользу клиента
+    order = await get_order(bot, message.from_user.id, code, amount)
+    if not order:
+        await message.answer("Не получилось создать платёж. Отправьте промокод ещё раз чуть позже.")
+        return
+    await state.clear()
+    await message.answer(f"✅ Промокод принят, скидка {discount}%!\n\n"
+                         f"Тариф: {name} — <s>{price}</s> <b>{amount} рублей</b>.\n\n"
+                         "После оплаты ключ придёт сюда автоматически.", reply_markup=pay_kb(order))
 
 
 @router.callback_query(F.data.startswith("check:"))
@@ -353,7 +441,8 @@ async def check_one(callback: CallbackQuery, bot: Bot):
 
 
 @router.callback_query(F.data == "mykey")
-async def my_key(callback: CallbackQuery):
+async def my_key(callback: CallbackQuery, state: FSMContext):
+    await state.clear()
     await callback.answer()
     try:
         user = await panel_user(callback.from_user.id)
@@ -368,14 +457,15 @@ async def my_key(callback: CallbackQuery):
 
 
 @router.callback_query(F.data == "home")
-async def show_home(callback: CallbackQuery):
+async def show_home(callback: CallbackQuery, state: FSMContext):
+    await state.clear()
     await callback.answer()
     await show(callback, WELCOME, main_kb())
 
 
 @router.callback_query()
-async def old_button(callback: CallbackQuery):
-    await show_home(callback)
+async def old_button(callback: CallbackQuery, state: FSMContext):
+    await show_home(callback, state)
 
 
 @router.message()

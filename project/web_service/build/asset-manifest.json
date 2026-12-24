@@ -1,6 +1,6 @@
 {
   "files": {
-    "main.css": "/static/css/main.fa0ce46e.css",
+    "main.css": "/static/css/main.77b20c76.css",
     "main.js": "/static/js/main.45718e3e.js",
     "static/js/453.01ce8282.chunk.js": "/static/js/453.01ce8282.chunk.js",
     "static/media/logo.png": "/static/media/logo.d88ef1f043fbce4dd758.png",
@@ -16,12 +16,12 @@
     "static/media/Kristina_Makarenko.avif": "/static/media/Kristina_Makarenko.d3ae2ba02c37dd38f9e4.avif",
     "static/media/Yulia_Stanislavovna_Parazyan.avif": "/static/media/Yulia_Stanislavovna_Parazyan.3d0c62a7d8ff8ebe3e9a.avif",
     "index.html": "/index.html",
-    "main.fa0ce46e.css.map": "/static/css/main.fa0ce46e.css.map",
+    "main.77b20c76.css.map": "/static/css/main.77b20c76.css.map",
     "main.45718e3e.js.map": "/static/js/main.45718e3e.js.map",
     "453.01ce8282.chunk.js.map": "/static/js/453.01ce8282.chunk.js.map"
   },
   "entrypoints": [
-    "static/css/main.fa0ce46e.css",
+    "static/css/main.77b20c76.css",
     "static/js/main.45718e3e.js"
   ]
 }
