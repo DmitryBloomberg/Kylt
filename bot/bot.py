@@ -43,6 +43,8 @@ PLATEGA_SECRET = os.environ.get("PLATEGA_SECRET", "")
 
 REMNAWAVE_URL = os.environ.get("REMNAWAVE_URL", "").rstrip("/")
 REMNAWAVE_TOKEN = os.environ.get("REMNAWAVE_TOKEN", "")
+# cookie защиты панели вида ИМЯ=ЗНАЧЕНИЕ (из секретной ссылки входа); пусто — защиты нет
+REMNAWAVE_COOKIE = os.environ.get("REMNAWAVE_COOKIE", "")
 # UUID сквадов через запятую; пусто — выдаются все сквады панели
 REMNAWAVE_SQUADS = [x.strip() for x in os.environ.get("REMNAWAVE_SQUADS", "").split(",") if x.strip()]
 
@@ -133,7 +135,11 @@ async def platega(method: str, path: str, body: Optional[dict] = None):
 
 
 async def panel(method: str, path: str, body: Optional[dict] = None):
-    headers = {"Authorization": f"Bearer {REMNAWAVE_TOKEN}"}
+    headers = {"Authorization": f"Bearer {REMNAWAVE_TOKEN}",
+               # без этих заголовков панель при прямом подключении рвёт соединение
+               "X-Forwarded-For": "127.0.0.1", "X-Forwarded-Proto": "https"}
+    if REMNAWAVE_COOKIE:
+        headers["Cookie"] = REMNAWAVE_COOKIE
     data = await request(method, f"{REMNAWAVE_URL}/api{path}", headers, body)
     return data["response"]
 

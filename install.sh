@@ -41,6 +41,7 @@ old() {
 OLD_TOKEN=$(old BOT_TOKEN); OLD_ADMIN=$(old ADMIN_ID); OLD_DOMAIN=$(old DOMAIN)
 OLD_MERCHANT=$(old PLATEGA_MERCHANT_ID); OLD_SECRET=$(old PLATEGA_SECRET)
 OLD_PANEL=$(old REMNAWAVE_URL); OLD_PANEL_TOKEN=$(old REMNAWAVE_TOKEN); OLD_SQUADS=$(old REMNAWAVE_SQUADS)
+OLD_COOKIE=$(old REMNAWAVE_COOKIE)
 [[ -f "$ENV_FILE" ]] && warn "Найдена прошлая установка — Enter оставит прежнее значение."
 
 # ask ПЕРЕМЕННАЯ "Вопрос" "прежнее значение" [secret]
@@ -92,10 +93,18 @@ ask PLATEGA_SECRET "Секретный ключ" "$OLD_SECRET" secret
 
 echo; echo "${B}--- Панель Remnawave ---${N}"
 REMNAWAVE_DOMAIN="${REMNAWAVE_DOMAIN:-}"; REMNAWAVE_TOKEN="${REMNAWAVE_TOKEN:-}"
-ask REMNAWAVE_DOMAIN "Домен панели (например, panel.example.com)" "${OLD_PANEL#https://}"
+ask REMNAWAVE_DOMAIN "Домен панели или секретная ссылка входа целиком" "${OLD_PANEL#https://}"
 ask REMNAWAVE_TOKEN "API-токен (панель → настройки → API Tokens)" "$OLD_PANEL_TOKEN" secret
 REMNAWAVE_DOMAIN="${REMNAWAVE_DOMAIN#http://}"; REMNAWAVE_DOMAIN="${REMNAWAVE_DOMAIN#https://}"
-REMNAWAVE_URL="https://${REMNAWAVE_DOMAIN%%/*}"
+# из ссылки вида https://panel.example.com/auth/login?ИМЯ=ЗНАЧЕНИЕ берём cookie защиты
+REMNAWAVE_COOKIE="${REMNAWAVE_COOKIE:-}"
+if [[ "$REMNAWAVE_DOMAIN" =~ \?([A-Za-z0-9_-]+=[A-Za-z0-9_-]+) ]]; then
+  REMNAWAVE_COOKIE="${BASH_REMATCH[1]}"
+fi
+REMNAWAVE_DOMAIN="${REMNAWAVE_DOMAIN%%[/?]*}"
+REMNAWAVE_URL="https://$REMNAWAVE_DOMAIN"
+# прежний cookie годится только для прежней панели
+[[ -z "$REMNAWAVE_COOKIE" && "$REMNAWAVE_URL" == "$OLD_PANEL" ]] && REMNAWAVE_COOKIE="$OLD_COOKIE"
 
 echo; echo "${B}--- Сайт ---${N}"
 DOMAIN="${DOMAIN:-}"
@@ -137,7 +146,7 @@ fi
 
 info "Проверяю панель Remnawave…"
 REMNAWAVE_SQUADS="${REMNAWAVE_SQUADS:-}"
-if SQUADS_JSON=$(printf 'header = "Authorization: Bearer %s"\n' "$REMNAWAVE_TOKEN" \
+if SQUADS_JSON=$(printf 'header = "Authorization: Bearer %s"\nheader = "Cookie: %s"\n' "$REMNAWAVE_TOKEN" "$REMNAWAVE_COOKIE" \
      | curl -fsS --max-time 15 -K - "$REMNAWAVE_URL/api/internal-squads"); then
   SQUADS=$(printf '%s' "$SQUADS_JSON" | python3 -c '
 import json, sys
@@ -202,6 +211,7 @@ put() {
   put PLATEGA_SECRET "$PLATEGA_SECRET"
   put REMNAWAVE_URL "$REMNAWAVE_URL"
   put REMNAWAVE_TOKEN "$REMNAWAVE_TOKEN"
+  put REMNAWAVE_COOKIE "$REMNAWAVE_COOKIE"
   put REMNAWAVE_SQUADS "$REMNAWAVE_SQUADS"
 } > "$ENV_FILE"
 chown root:kylt "$ENV_FILE"; chmod 640 "$ENV_FILE"
