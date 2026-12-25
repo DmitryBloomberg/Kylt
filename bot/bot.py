@@ -217,6 +217,16 @@ def vpn_kb():
               [btn("🔑 Мой ключ", "mykey")], [btn("⬅️ Назад", "home")])
 
 
+def key_kb(user: dict) -> InlineKeyboardMarkup:
+    """Кнопки под выданным ключом: открыть ссылку подписки и главное меню."""
+    rows = main_kb().inline_keyboard
+    link = user.get("subscriptionUrl") or ""
+    # Telegram не примет сообщение с кнопкой без http(s)-ссылки, и ключ не дойдёт
+    if link.startswith(("https://", "http://")):
+        rows = [[btn("🔗 Открыть подписку", url=link)], *rows]
+    return kb(*rows)
+
+
 def key_text(user: dict, title: str) -> str:
     until = datetime.fromtimestamp(parse_iso(user["expireAt"]), timezone.utc)
     return (f"{title}\n\n"
@@ -278,7 +288,7 @@ async def process(bot: Bot, order_id: int) -> str:
                 await notify(bot, order["tg_id"], "Оплата получена ✅ Ключ пришлём чуть позже.")
             return "paid"
         run("UPDATE orders SET status='done' WHERE id=?", order_id)
-    await notify(bot, order["tg_id"], key_text(user, "✅ Оплата получена!"), main_kb())
+    await notify(bot, order["tg_id"], key_text(user, "✅ Оплата получена!"), key_kb(user))
     name, _, price = TARIFFS[order["tariff"]]
     price = order["amount"] or price
     if ADMIN_ID:
@@ -459,7 +469,7 @@ async def my_key(callback: CallbackQuery, state: FSMContext):
     if not user or parse_iso(user["expireAt"]) < time.time():
         await callback.message.answer("У вас нет активной подписки. Выберите тариф.")
         return
-    await callback.message.answer(key_text(user, "🔑 Ваша подписка"))
+    await callback.message.answer(key_text(user, "🔑 Ваша подписка"), reply_markup=key_kb(user))
 
 
 @router.callback_query(F.data == "home")
