@@ -1,0 +1,799 @@
+diff --git a/.gitignore b/.gitignore
+new file mode 100644
+index 0000000..2a6a99e
+--- /dev/null
++++ b/.gitignore
+@@ -0,0 +1,4 @@
++# данные клиентов и ключи — не публиковать
++users_data.json*
++vpn.db
++__pycache__/
+diff --git a/bot/admin.py b/bot/admin.py
+new file mode 100644
+index 0000000..4d04262
+--- /dev/null
++++ b/bot/admin.py
+@@ -0,0 +1,537 @@
++"""
++Админ-панель бота: команда /admin.
++
++Главный админ (ADMIN_ID из настроек) добавляет и удаляет админов и работает с файлом данных.
++Остальные админы видят подписки, блокируют клиентов и делают рассылки.
++"""
++import asyncio
++import html
++import io
++import logging
++import time
++from datetime import datetime, timezone
++
++from aiogram import BaseMiddleware, Bot, F, Router
++from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
++from aiogram.filters import Command
++from aiogram.fsm.context import FSMContext
++from aiogram.fsm.state import State, StatesGroup
++from aiogram.types import CallbackQuery, FSInputFile, Message
++
++import storage
++
++log = logging.getLogger("KYLT.admin")
++
++PAGE = 10                     # записей на странице списка
++SYNC_EVERY = 3600             # как часто перечитывать подписки из панели, сек
++SAVE_EVERY = 30               # как часто проверять, изменились ли данные, сек
++SEND_COPY_EVERY = 86400       # как часто присылать файл данных главному админу, сек
++
++core = None                   # модуль bot.py (база, панель, клавиатуры)
++router = Router()
++router.message.filter(F.chat.type == "private")
++broadcast_task = None
++
++
++class Form(StatesGroup):
++    find_user = State()
++    new_admin = State()
++    broadcast = State()
++    confirm = State()
++    upload = State()
++
++
++def setup(bot_module):
++    global core
++    core = bot_module
++    storage.init_tables(core.db)
++    storage.autoload(core.db, core.DATA_DIR)
++
++
++# ============================ ПРАВА ============================
++def is_owner(tg_id: int) -> bool:
++    return str(tg_id) == core.ADMIN_ID
++
++
++def is_admin(tg_id: int) -> bool:
++    return is_owner(tg_id) or core.one("SELECT 1 FROM admins WHERE tg_id=?", tg_id) is not None
++
++
++def is_blocked(tg_id: int) -> bool:
++    return not is_admin(tg_id) and core.one("SELECT 1 FROM blocked WHERE tg_id=?", tg_id) is not None
++
++
++class Gatekeeper(BaseMiddleware):
++    """Запоминает клиентов, не пускает заблокированных и сбрасывает незаконченный ввод."""
++
++    async def __call__(self, handler, event, data):
++        user = event.from_user
++        message = event if isinstance(event, Message) else event.message
++        if not user or not message or message.chat.type != "private":
++            return await handler(event, data)
++        core.run("INSERT INTO users(tg_id,username,full_name,created_at) VALUES(?,?,?,?) "
++                 "ON CONFLICT(tg_id) DO UPDATE SET username=excluded.username, "
++                 "full_name=excluded.full_name, reachable=1",
++                 user.id, user.username, user.full_name, time.time())
++        if is_blocked(user.id):
++            text = f"Доступ к боту ограничен. Поддержка: {core.SUPPORT}"
++            if isinstance(event, CallbackQuery):
++                await event.answer(text, show_alert=True)
++            else:
++                await event.answer(text)
++            return None
++        state: FSMContext = data.get("state")
++        if state:
++            leaving = (event.data or "").split(":")[0] != "adm" if isinstance(event, CallbackQuery) \
++                else (event.text or "").startswith("/")
++            if leaving:
++                await state.clear()
++                data["raw_state"] = None
++        return await handler(event, data)
++
++
++# ============================ ПОМОЩНИКИ ============================
++def name_of(tg_id: int) -> str:
++    u = core.one("SELECT username, full_name FROM users WHERE tg_id=?", tg_id)
++    title = html.escape((u and u["full_name"]) or "Без имени")
++    if u and u["username"]:
++        title += f" @{u['username']}"
++    return f"{title} (<code>{tg_id}</code>)"
++
++
++def find_user(text: str):
++    text = (text or "").strip().lstrip("@")
++    if text.isascii() and text.isdigit():
++        return int(text) if len(text) <= 15 else None
++    row = core.one("SELECT tg_id FROM users WHERE username=? COLLATE NOCASE", text)
++    return row["tg_id"] if row else None
++
++
++async def all_panel_users() -> list:
++    """Все клиенты этого бота из панели (имя tg_<id>)."""
++    result, start = [], 0
++    while True:
++        data = await core.panel("GET", f"/users?start={start}&size=500")
++        for u in data["users"]:
++            tail = u["username"][3:]
++            if u["username"].startswith("tg_") and tail.isdigit():
++                result.append({**u, "telegramId": int(tail)})
++        start += len(data["users"])
++        if not data["users"] or start >= data["total"]:
++            return result
++
++
++def is_active(user: dict) -> bool:
++    return user["status"] == "ACTIVE" and core.parse_iso(user["expireAt"]) > time.time()
++
++
++async def active_subscriptions() -> list:
++    users = await all_panel_users()
++    storage.save_subscriptions(core.db, users)
++    return sorted(filter(is_active, users), key=lambda u: core.parse_iso(u["expireAt"]))
++
++
++def day(ts: float) -> str:
++    return datetime.fromtimestamp(ts, timezone.utc).strftime("%d.%m.%Y")
++
++
++async def set_panel_access(tg_id: int, enabled: bool) -> str:
++    """Включает или отключает VPN клиента. Возвращает пометку для админа."""
++    try:
++        user = await core.panel_user(tg_id)
++        if not user:
++            return "Подписки в панели нет."
++        if enabled and core.parse_iso(user["expireAt"]) < time.time():
++            return "Срок подписки уже истёк, включать нечего."
++        if (user["status"] == "DISABLED") != enabled:
++            return "VPN уже в нужном состоянии."
++        key = user.get("uuid") or user.get("id")   # зависит от версии панели
++        await core.panel("POST", f"/users/{key}/actions/{'enable' if enabled else 'disable'}")
++        return "VPN включён." if enabled else "VPN отключён в панели."
++    except core.APIError as e:
++        log.warning("доступ %s: %s", tg_id, e)
++        return "⚠️ Панель не ответила, VPN не переключён. Откройте клиента и повторите."
++
++
++# ============================ МЕНЮ ============================
++def menu_kb(uid: int):
++    b = core.btn
++    rows = [[b("📊 Активные подписки", "adm:subs:0")],
++            [b("👤 Найти клиента", "adm:find"), b("🚫 Заблокированные", "adm:blocked:0")],
++            [b("📢 Рассылка", "adm:cast")]]
++    if is_owner(uid):
++        rows.append([b("👮 Админы", "adm:admins"), b("💾 Данные", "adm:data")])
++    return core.kb(*rows)
++
++
++PAID_SQL = "SELECT COUNT(*) FROM orders WHERE status='done'"
++
++
++def menu_text() -> str:
++    count = lambda sql: core.one(sql)[0]
++    return ("<b>Админ-панель</b>\n\n"
++            f"👥 Клиентов: {count('SELECT COUNT(*) FROM users')}\n"
++            f"🚫 Заблокировано: {count('SELECT COUNT(*) FROM blocked')}\n"
++            f"💰 Оплачено заказов: {count(PAID_SQL)}")
++
++
++BACK = "adm:menu"
++
++
++def back_kb(*rows):
++    return core.kb(*rows, [core.btn("⬅️ В админ-панель", BACK)])
++
++
++def pager(prefix: str, page: int, total: int) -> list:
++    nav = []
++    if page > 0:
++        nav.append(core.btn("◀️", f"{prefix}:{page - 1}"))
++    if (page + 1) * PAGE < total:
++        nav.append(core.btn("▶️", f"{prefix}:{page + 1}"))
++    return [nav] if nav else []
++
++
++@router.message(Command("admin", "cancel"))
++async def cmd_admin(message: Message, state: FSMContext):
++    uid = message.from_user.id
++    if not is_admin(uid):
++        await message.answer(core.promo(core.WELCOME, uid), reply_markup=core.main_kb())
++        return
++    await state.clear()
++    await message.answer(menu_text(), reply_markup=menu_kb(uid))
++
++
++@router.callback_query(F.data.startswith("adm:"))
++async def admin_button(callback: CallbackQuery, state: FSMContext, bot: Bot):
++    uid = callback.from_user.id
++    if not is_admin(uid):   # права могли снять, а кнопки в чате остались
++        await callback.answer("Нет доступа", show_alert=True)
++        return
++    _, action, *args = callback.data.split(":")
++    if action in ("admins", "addadmin", "deladmin", "data", "export", "import", "rekeys", "rekeys_ok") \
++            and not is_owner(uid):
++        await callback.answer("Только для главного админа", show_alert=True)
++        return
++    if action != "send":
++        await state.clear()
++    await callback.answer()
++    show = lambda text, markup: core.show(callback, text, markup)
++
++    if action == "menu":
++        await show(menu_text(), menu_kb(uid))
++    elif action == "subs":
++        await show_subs(callback, int(args[0]))
++    elif action == "find":
++        await state.set_state(Form.find_user)
++        await show("Отправьте Telegram ID или @username клиента.", back_kb())
++    elif action == "user":
++        await show(*await user_card(int(args[0])))
++    elif action in ("block", "unblock"):
++        await toggle_block(callback, int(args[0]), action == "block")
++    elif action == "blocked":
++        await show_blocked(callback, int(args[0]))
++    elif action == "cast":
++        if broadcast_task and not broadcast_task.done():
++            await show("Предыдущая рассылка ещё идёт. Дождитесь отчёта.", back_kb())
++            return
++        await state.set_state(Form.broadcast)
++        await show("Отправьте сообщение для рассылки: текст, фото или видео с подписью.\n"
++                   "Альбомы не поддерживаются.\n\n/cancel — отмена.", back_kb())
++    elif action == "send":
++        await start_broadcast(callback, state, bot, args[0])
++    elif action == "admins":
++        await show_admins(callback)
++    elif action == "addadmin":
++        await state.set_state(Form.new_admin)
++        await show("Отправьте Telegram ID нового админа (узнать: @userinfobot) "
++                   "или @username того, кто уже писал боту.", back_kb())
++    elif action == "deladmin":
++        core.run("DELETE FROM admins WHERE tg_id=?", int(args[0]))
++        await show_admins(callback)
++    elif action == "data":
++        await show("<b>Файл данных пользователей</b>\n\n"
++                   "Клиенты, админы, блокировки, заказы, промокоды и подписки с ключами. "
++                   "Копия приходит вам в этот чат раз в сутки. Никому её не пересылайте.",
++                   back_kb([core.btn("⬇️ Скачать сейчас", "adm:export")],
++                           [core.btn("⬆️ Загрузить файл", "adm:import")],
++                           [core.btn("🔑 Восстановить ключи в панели", "adm:rekeys")]))
++    elif action == "export":
++        note = await sync_panel()
++        path = storage.export(core.db, core.DATA_DIR)
++        await callback.message.answer_document(FSInputFile(path), caption=f"💾 Данные на сейчас.{note}")
++    elif action == "import":
++        await state.set_state(Form.upload)
++        await show(f"Пришлите файл {storage.FILE_NAME} документом. Существующие записи не изменятся.", back_kb())
++    elif action == "rekeys":
++        await show("Нужно только после переезда <b>панели Remnawave</b>. Бот создаст в панели "
++                   "отсутствующих там клиентов с действующей подпиской из файла данных.",
++                   back_kb([core.btn("✅ Восстановить", "adm:rekeys_ok")]))
++    elif action == "rekeys_ok":
++        await show("Восстанавливаю…", back_kb())
++        await show(await restore_keys(), back_kb())
++
++
++# ============================ ПОДПИСКИ И КЛИЕНТЫ ============================
++async def show_subs(callback: CallbackQuery, page: int):
++    try:
++        subs = await active_subscriptions()
++    except core.APIError as e:
++        log.warning("список подписок: %s", e)
++        await core.show(callback, "⚠️ Панель не ответила. Попробуйте позже.", back_kb())
++        return
++    page = max(0, min(page, (len(subs) - 1) // PAGE))
++    chunk = subs[page * PAGE:(page + 1) * PAGE]
++    lines = [f"• {name_of(u['telegramId'])} — до {day(core.parse_iso(u['expireAt']))}" for u in chunk]
++    buttons = [[core.btn(f"👤 {u['telegramId']}", f"adm:user:{u['telegramId']}")] for u in chunk]
++    await core.show(callback, f"<b>Активные подписки: {len(subs)}</b>\nСначала те, что скоро закончатся.\n\n"
++                    + "\n".join(lines), back_kb(*buttons, *pager("adm:subs", page, len(subs))))
++
++
++async def user_card(tg_id: int):
++    try:
++        user = await core.panel_user(tg_id)
++        if not user:
++            sub = "нет"
++        elif is_active(user):
++            sub = f"активна до {day(core.parse_iso(user['expireAt']))}"
++        else:
++            sub = "отключена или истекла"
++    except core.APIError:
++        sub = "неизвестно (панель не ответила)"
++    paid = core.one("SELECT COUNT(*) n, COALESCE(SUM(amount),0) s FROM orders WHERE tg_id=? AND status='done'",
++                    tg_id)
++    blocked = core.one("SELECT 1 FROM blocked WHERE tg_id=?", tg_id) is not None
++    text = (f"{name_of(tg_id)}\n\nПодписка: {sub}\nОплат: {paid['n']} на {paid['s']} ₽\n"
++            f"Статус: {'🚫 заблокирован' if blocked else '✅ не заблокирован'}")
++    rows = []
++    if not is_admin(tg_id):
++        if blocked:
++            rows = [[core.btn("✅ Разблокировать", f"adm:unblock:{tg_id}")],
++                    [core.btn("🔁 Отключить VPN ещё раз", f"adm:block:{tg_id}")]]
++        else:
++            rows = [[core.btn("🚫 Заблокировать", f"adm:block:{tg_id}")]]
++    return text, back_kb(*rows)
++
++
++async def toggle_block(callback: CallbackQuery, tg_id: int, block: bool):
++    if is_admin(tg_id):
++        await core.show(callback, "Админа заблокировать нельзя.", back_kb())
++        return
++    async with core.lock:   # чтобы выдача ключа не включила VPN в тот же момент
++        if block:
++            core.run("INSERT OR IGNORE INTO blocked VALUES(?,?,?)", tg_id, callback.from_user.id, time.time())
++        else:
++            core.run("DELETE FROM blocked WHERE tg_id=?", tg_id)
++        note = await set_panel_access(tg_id, enabled=not block)
++    text, markup = await user_card(tg_id)
++    await core.show(callback, f"{text}\n\n{note}", markup)
++
++
++async def show_blocked(callback: CallbackQuery, page: int):
++    ids = [r["tg_id"] for r in core.db.execute("SELECT tg_id FROM blocked ORDER BY blocked_at DESC")]
++    page = max(0, min(page, (len(ids) - 1) // PAGE))
++    buttons = [[core.btn(f"👤 {i}", f"adm:user:{i}")] for i in ids[page * PAGE:(page + 1) * PAGE]]
++    lines = "\n".join(f"• {name_of(i)}" for i in ids[page * PAGE:(page + 1) * PAGE]) or "Список пуст."
++    await core.show(callback, f"<b>Заблокированные: {len(ids)}</b>\n\n{lines}",
++                    back_kb(*buttons, *pager("adm:blocked", page, len(ids))))
++
++
++@router.message(Form.find_user)
++async def got_user(message: Message, state: FSMContext):
++    if not is_admin(message.from_user.id):
++        await state.clear()
++        return
++    tg_id = find_user(message.text)
++    if tg_id is None:
++        await message.answer("Не нашёл. Пришлите числовой ID или @username.", reply_markup=back_kb())
++        return
++    await state.clear()
++    text, markup = await user_card(tg_id)
++    await message.answer(text, reply_markup=markup)
++
++
++# ============================ АДМИНЫ ============================
++async def show_admins(callback: CallbackQuery):
++    ids = [r["tg_id"] for r in core.db.execute("SELECT tg_id FROM admins ORDER BY added_at")]
++    lines = "\n".join(f"• {name_of(i)}" for i in ids) or "Дополнительных админов нет."
++    rows = [[core.btn(f"❌ Удалить {i}", f"adm:deladmin:{i}")] for i in ids]
++    await core.show(callback, f"<b>Админы</b>\n\n{lines}",
++                    back_kb([core.btn("➕ Добавить админа", "adm:addadmin")], *rows))
++
++
++@router.message(Form.new_admin)
++async def got_admin(message: Message, state: FSMContext, bot: Bot):
++    if not is_owner(message.from_user.id):
++        await state.clear()
++        return
++    tg_id = find_user(message.text)
++    if tg_id is None:
++        await message.answer("Не нашёл. Пришлите числовой ID или @username.", reply_markup=back_kb())
++        return
++    await state.clear()
++    core.run("INSERT OR IGNORE INTO admins VALUES(?,?,?)", tg_id, message.from_user.id, time.time())
++    note = ""
++    if core.one("SELECT 1 FROM blocked WHERE tg_id=?", tg_id):
++        core.run("DELETE FROM blocked WHERE tg_id=?", tg_id)
++        note = f"Блокировка снята. {await set_panel_access(tg_id, True)} "
++    await message.answer(f"✅ Админ добавлен: {name_of(tg_id)}. {note}", reply_markup=back_kb())
++    await core.notify(bot, tg_id, "Вам выданы права админа. Откройте панель: /admin")
++
++
++# ============================ РАССЫЛКА ============================
++@router.message(Form.broadcast)
++async def got_broadcast(message: Message, state: FSMContext):
++    if not is_admin(message.from_user.id):
++        await state.clear()
++        return
++    if message.media_group_id:
++        await message.answer("Альбом разослать нельзя. Пришлите одно фото или видео.", reply_markup=back_kb())
++        return
++    try:
++        await message.send_copy(message.chat.id)   # предпросмотр
++    except (TypeError, TelegramBadRequest):
++        await message.answer("Такое сообщение разослать нельзя. Пришлите другое.", reply_markup=back_kb())
++        return
++    await state.set_state(Form.confirm)
++    await state.update_data(message_id=message.message_id)
++    await message.answer("Выше — то, что получат клиенты. Кому отправить?",
++                         reply_markup=back_kb([core.btn("👥 Всем", "adm:send:all")],
++                                              [core.btn("✅ С активной подпиской", "adm:send:active")],
++                                              [core.btn("💤 Без подписки", "adm:send:inactive")]))
++
++
++async def start_broadcast(callback: CallbackQuery, state: FSMContext, bot: Bot, audience: str):
++    global broadcast_task
++    message_id = (await state.get_data()).get("message_id")
++    if await state.get_state() != Form.confirm.state or not message_id:
++        await core.show(callback, "Эта рассылка уже не актуальна. Начните заново.", back_kb())
++        return
++    await state.clear()   # сразу: двойное нажатие не отправит дважды
++    ids = [r["tg_id"] for r in core.db.execute(
++        "SELECT tg_id FROM users WHERE reachable=1 AND tg_id NOT IN (SELECT tg_id FROM blocked)")]
++    if audience != "all":
++        try:
++            active = {u["telegramId"] for u in await active_subscriptions()}
++        except core.APIError:
++            await core.show(callback, "⚠️ Панель не ответила, рассылка не начата.", back_kb())
++            return
++        ids = [i for i in ids if (i in active) == (audience == "active")]
++    if broadcast_task and not broadcast_task.done():
++        await core.show(callback, "Уже идёт другая рассылка.", back_kb())
++        return
++    chat_id = callback.message.chat.id
++    broadcast_task = asyncio.create_task(send_broadcast(bot, chat_id, message_id, ids))
++    await core.show(callback, f"📢 Рассылка началась, получателей: {len(ids)}. Отчёт придёт сюда.", back_kb())
++
++
++async def send_broadcast(bot: Bot, from_chat: int, message_id: int, ids: list):
++    sent = gone = failed = 0
++    for tg_id in ids:
++        for _ in range(3):
++            try:
++                await bot.copy_message(tg_id, from_chat, message_id)
++                sent += 1
++                break
++            except TelegramRetryAfter as e:
++                await asyncio.sleep(e.retry_after + 1)
++            except TelegramForbiddenError:   # клиент остановил бота
++                core.run("UPDATE users SET reachable=0 WHERE tg_id=?", tg_id)
++                gone += 1
++                break
++            except Exception as e:
++                log.warning("рассылка %s: %s", tg_id, e)
++                failed += 1
++                break
++        else:
++            failed += 1
++        await asyncio.sleep(0.05)   # лимит Telegram — около 30 сообщений в секунду
++    await core.notify(bot, from_chat,
++                      f"📢 Рассылка закончена.\nДоставлено: {sent}\nОстановили бота: {gone}\nОшибки: {failed}")
++
++
++# ============================ ДАННЫЕ ============================
++@router.message(Form.upload, F.document)
++async def got_file(message: Message, state: FSMContext, bot: Bot):
++    if not is_owner(message.from_user.id):
++        await state.clear()
++        return
++    if message.document.file_size > 20 * 1024 * 1024:
++        await message.answer("Файл больше 20 МБ, Telegram не даст боту его скачать. "
++                             "Положите его в папку данных на сервере.", reply_markup=back_kb())
++        return
++    buffer = io.BytesIO()
++    await bot.download(message.document, destination=buffer)
++    try:
++        added = storage.restore(core.db, buffer.getvalue())
++    except ValueError as e:
++        await message.answer(f"Не загружено: {html.escape(str(e))}", reply_markup=back_kb())
++        return
++    await state.clear()
++    storage.export(core.db, core.DATA_DIR)
++    await message.answer(
++        f"✅ Загружено.\nКлиентов: {added['users']}, заказов: {added['orders']}, "
++        f"админов: {added['admins']}, блокировок: {added['blocked']}, подписок: {added['subscriptions']}.",
++        reply_markup=back_kb())
++
++
++async def restore_keys() -> str:
++    """Создаёт в панели клиентов, которые есть в файле данных, но отсутствуют в панели."""
++    created = errors = 0
++    async with core.lock:
++        try:
++            squads = await core.squad_ids()
++            existing = {u["telegramId"] for u in await all_panel_users()}
++        except core.APIError as e:
++            log.warning("восстановление: %s", e)
++            return "⚠️ Панель не ответила. Попробуйте позже."
++        for sub in storage.subscriptions(core.db):
++            tg_id = sub["telegramId"]
++            if tg_id in existing or core.parse_iso(sub["expireAt"]) <= time.time():
++                continue
++            body = {k: sub[k] for k in storage.SUB_FIELDS
++                    if k not in ("subscriptionUrl", "status") and sub.get(k) is not None}
++            body["activeInternalSquads"] = squads
++            disabled = sub["status"] == "DISABLED" or is_blocked(tg_id)
++            try:
++                user = await core.panel("POST", "/users", body)
++                created += 1
++                if disabled:
++                    key = user.get("uuid") or user.get("id")
++                    await core.panel("POST", f"/users/{key}/actions/disable")
++            except core.APIError as e:
++                log.warning("восстановление %s: %s", tg_id, e)
++                errors += 1
++    return f"🔑 Создано в панели: {created}. Ошибок: {errors}."
++
++
++async def sync_panel() -> str:
++    try:
++        storage.save_subscriptions(core.db, await all_panel_users())
++        return ""
++    except Exception as e:
++        log.warning("подписки из панели не обновлены: %s", e)
++        return "\n⚠️ Панель не ответила: подписки взяты из прошлого сохранения."
++
++
++async def backup_loop(bot: Bot):
++    """Держит файл данных свежим и раз в сутки присылает копию главному админу."""
++    saved_changes, next_sync = -1, 0
++    while True:
++        try:
++            if time.time() >= next_sync:
++                next_sync = time.time() + SYNC_EVERY
++                await sync_panel()
++            # служебные записи (время проверки платежа) тоже считаются — лишняя запись не вредит
++            if core.db.total_changes != saved_changes:
++                path = storage.export(core.db, core.DATA_DIR)
++                saved_changes = core.db.total_changes
++                last = core.one("SELECT value FROM meta WHERE key='copy_sent'")
++                if core.ADMIN_ID and (not last or time.time() - float(last["value"]) > SEND_COPY_EVERY) \
++                        and core.one("SELECT 1 FROM users LIMIT 1"):
++                    await bot.send_document(core.ADMIN_ID, FSInputFile(path), disable_notification=True,
++                                            caption="💾 Ежедневная копия данных бота")
++                    core.run("INSERT OR REPLACE INTO meta VALUES('copy_sent',?)", str(time.time()))
++                    saved_changes = core.db.total_changes
++        except Exception as e:
++            log.warning("резервная копия: %s", e)
++        await asyncio.sleep(SAVE_EVERY)
+diff --git a/bot/bot.py b/bot/bot.py
+index 8fbff03..c115a6e 100644
+--- a/bot/bot.py
++++ b/bot/bot.py
+@@ -5,6 +5,8 @@
+   «Записаться» — онлайн-запись YCLIENTS;
+   «Наш VPN»    — тарифы, оплата через Platega, выдача ключа из панели Remnawave.
+ 
++/admin — админ-панель (admin.py), файл данных для переезда — storage.py.
++
+ Промокод KYLT (-50%) активируется кнопкой или по ссылке https://t.me/<бот>?start=KYLT
+ и сохраняется за клиентом. Админ может получить ссылку командой /link.
+ 
+@@ -16,6 +18,7 @@ import html
+ import logging
+ import os
+ import sqlite3
++import sys
+ import time
+ from datetime import datetime, timezone
+ from typing import Optional
+@@ -30,6 +33,8 @@ from aiogram.types import (
+     BotCommand, CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message,
+ )
+ 
++import admin
++
+ log = logging.getLogger("KYLT")
+ 
+ # ============================ НАСТРОЙКИ ============================
+@@ -320,6 +325,13 @@ async def process(bot: Bot, order_id: int) -> str:
+             order = one("SELECT * FROM orders WHERE id=?", order_id)
+         if order["status"] != "paid":
+             return order["status"]
++        if admin.is_blocked(order["tg_id"]):
++            # деньги получены, но VPN заблокированному не включаем: решает админ
++            if not order["admin_warned"] and ADMIN_ID:
++                run("UPDATE orders SET admin_warned=1 WHERE id=?", order_id)
++                await notify(bot, ADMIN_ID, f"⚠️ Заблокированный клиент {order['tg_id']} оплатил заказ {order_id}. "
++                                            "Ключ не выдан: разблокируйте его или верните деньги.")
++            return "paid"
+         try:
+             user = await grant(order)
+         except Exception as e:
+@@ -384,7 +396,7 @@ async def send_activated(message: Message, uid: int):
+ @router.message(Command("link"))
+ async def cmd_link(message: Message, bot: Bot):
+     uid = message.from_user.id
+-    if str(uid) != ADMIN_ID:
++    if not admin.is_admin(uid):
+         await message.answer(promo(WELCOME, uid), reply_markup=main_kb())
+         return
+     me = await bot.me()
+@@ -564,6 +576,11 @@ async def main():
+     http = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30))
+     bot = Bot(BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
+     dp = Dispatcher()
++    admin.setup(sys.modules[__name__])
++    gate = admin.Gatekeeper()
++    dp.message.outer_middleware(gate)
++    dp.callback_query.outer_middleware(gate)
++    dp.include_router(admin.router)   # раньше основного: там обработчики «на всё остальное»
+     dp.include_router(router)
+     try:
+         await bot.set_my_commands([BotCommand(command="start", description="Главное меню")])
+@@ -574,12 +591,13 @@ async def main():
+         log.info("Ссылка со скидкой: https://t.me/%s?start=%s", (await bot.me()).username, PROMO)
+     except Exception as e:
+         log.warning("не удалось получить имя бота: %s", e)
+-    task = asyncio.create_task(payment_loop(bot))
++    tasks = [asyncio.create_task(payment_loop(bot)), asyncio.create_task(admin.backup_loop(bot))]
+     log.info("✅ Бот запущен")
+     try:
+         await dp.start_polling(bot)
+     finally:
+-        task.cancel()
++        for task in tasks:
++            task.cancel()
+         await http.close()
+ 
+ 
+diff --git a/bot/storage.py b/bot/storage.py
+new file mode 100644
+index 0000000..9784022
+--- /dev/null
++++ b/bot/storage.py
+@@ -0,0 +1,133 @@
++"""
++Файл с данными пользователей (users_data.json) для переезда на другой сервер.
++
++В него попадают клиенты, админы, блокировки, заказы, промокоды и подписки из панели
++(вместе с ключами). Настройки и секреты (kylt.env) в файл НЕ попадают.
++
++Если бот запускается с пустой базой и файл лежит в папке данных — всё загрузится само.
++"""
++import json
++import logging
++import os
++import time
++
++log = logging.getLogger("KYLT.storage")
++
++FILE_NAME = "users_data.json"
++FORMAT = "kylt-backup-1"
++
++# таблица: (колонки, уникальный ключ)
++TABLES = {
++    "users": (("tg_id", "username", "full_name", "created_at", "reachable"), "tg_id"),
++    "admins": (("tg_id", "added_by", "added_at"), "tg_id"),
++    "blocked": (("tg_id", "blocked_by", "blocked_at"), "tg_id"),
++    "promo_users": (("tg_id", "activated_at"), "tg_id"),
++    # id заказа не переносим: на новом сервере он назначается заново
++    "orders": (("tg_id", "tariff", "transaction_id", "pay_url", "status", "created_at",
++                "next_check", "target_expire", "admin_warned", "amount"), "transaction_id"),
++}
++
++# поля пользователя панели, нужные, чтобы пересоздать его с тем же ключом
++SUB_FIELDS = ("username", "telegramId", "status", "expireAt", "shortUuid", "vlessUuid",
++              "trojanPassword", "ssPassword", "trafficLimitBytes", "trafficLimitStrategy",
++              "hwidDeviceLimit", "description", "subscriptionUrl")
++
++
++def init_tables(db):
++    db.executescript("""
++    CREATE TABLE IF NOT EXISTS users(tg_id INTEGER PRIMARY KEY, username TEXT, full_name TEXT,
++        created_at REAL NOT NULL, reachable INTEGER NOT NULL DEFAULT 1);
++    CREATE TABLE IF NOT EXISTS admins(tg_id INTEGER PRIMARY KEY, added_by INTEGER, added_at REAL);
++    CREATE TABLE IF NOT EXISTS blocked(tg_id INTEGER PRIMARY KEY, blocked_by INTEGER, blocked_at REAL);
++    CREATE TABLE IF NOT EXISTS subscriptions(tg_id INTEGER PRIMARY KEY, data TEXT NOT NULL);
++    CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
++    """)
++    # клиенты, которые были в базе до появления таблицы users
++    db.execute("INSERT OR IGNORE INTO users(tg_id,created_at) "
++               "SELECT tg_id, MIN(created_at) FROM orders GROUP BY tg_id")
++    db.execute("INSERT OR IGNORE INTO users(tg_id,created_at) SELECT tg_id, activated_at FROM promo_users")
++    db.commit()
++
++
++def save_subscriptions(db, panel_users: list):
++    """Запоминает подписки из панели. Отсутствующие в панели не удаляются:
++    пустая новая панель не должна стереть резервную копию."""
++    for u in panel_users:
++        data = {k: u.get(k) for k in SUB_FIELDS}
++        db.execute("INSERT OR REPLACE INTO subscriptions(tg_id,data) VALUES(?,?)",
++                   (u["telegramId"], json.dumps(data, ensure_ascii=False)))
++        db.execute("INSERT OR IGNORE INTO users(tg_id,created_at) VALUES(?,?)", (u["telegramId"], time.time()))
++    db.commit()
++
++
++def subscriptions(db) -> list:
++    return [json.loads(r["data"]) for r in db.execute("SELECT data FROM subscriptions")]
++
++
++def export(db, data_dir: str) -> str:
++    """Записывает файл целиком и атомарно; прошлая версия остаётся в .bak."""
++    data = {"format": FORMAT, "saved_at": time.time()}
++    for table, (cols, key) in TABLES.items():
++        rows = db.execute(f"SELECT {','.join(cols)} FROM {table} ORDER BY {key}")
++        data[table] = [dict(r) for r in rows]
++    data["subscriptions"] = subscriptions(db)
++
++    path = os.path.join(data_dir, FILE_NAME)
++    tmp = path + ".tmp"
++    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)   # внутри ключи клиентов
++    with os.fdopen(fd, "w", encoding="utf-8") as f:
++        json.dump(data, f, ensure_ascii=False, indent=1)
++        f.flush()
++        os.fsync(f.fileno())
++    if os.path.exists(path):
++        os.replace(path, path + ".bak")
++    os.replace(tmp, path)
++    return path
++
++
++def restore(db, raw: bytes) -> dict:
++    """Добавляет в базу записи из файла. Уже существующие не меняются.
++    ValueError — файл не подходит (база при этом не изменяется)."""
++    try:
++        data = json.loads(raw.decode("utf-8-sig"))
++        if data.get("format") != FORMAT:
++            raise ValueError("это не файл данных бота")
++        added = {}
++        with db:   # одна транзакция: при ошибке откатится всё
++            for table, (cols, _) in TABLES.items():
++                added[table] = 0
++                for row in data.get(table, []):
++                    values = [row.get(c) for c in cols]
++                    # старые неоплаченные счета не оживляем
++                    if table == "orders" and row.get("status") == "pending" \
++                            and time.time() - row["created_at"] > 86400:
++                        values[cols.index("status")] = "canceled"
++                    cur = db.execute(f"INSERT OR IGNORE INTO {table}({','.join(cols)}) "
++                                     f"VALUES({','.join('?' * len(cols))})", values)
++                    added[table] += cur.rowcount
++            added["subscriptions"] = 0
++            for sub in data.get("subscriptions", []):
++                cur = db.execute("INSERT OR IGNORE INTO subscriptions(tg_id,data) VALUES(?,?)",
++                                 (int(sub["telegramId"]), json.dumps(sub, ensure_ascii=False)))
++                added["subscriptions"] += cur.rowcount
++        return added
++    except (json.JSONDecodeError, UnicodeDecodeError) as e:
++        raise ValueError("это не файл данных бота") from e
++    except ValueError:
++        raise
++    except Exception as e:
++        raise ValueError(f"файл повреждён ({type(e).__name__})") from e
++
++
++def autoload(db, data_dir: str):
++    """Новый сервер: база пустая, а файл данных есть — загружаем."""
++    path = os.path.join(data_dir, FILE_NAME)
++    if not os.path.exists(path) or db.execute("SELECT 1 FROM users LIMIT 1").fetchone():
++        return
++    try:
++        with open(path, "rb") as f:
++            log.info("Данные восстановлены из %s: %s", path, restore(db, f.read()))
++    except ValueError as e:
++        # сохраняем испорченный файл, чтобы его не перезаписала пустая копия
++        os.replace(path, f"{path}.broken-{int(time.time())}")
++        log.error("Файл данных не загружен: %s", e)
+diff --git a/install.sh b/install.sh
+index a8e9a59..a8640c4 100644
+--- a/install.sh
++++ b/install.sh
+@@ -184,6 +184,12 @@ rsync -a --delete \
+   "$SRC_DIR/bot" "$SRC_DIR/project" "$APP_DIR/"
+ 
+ 
++# переезд: файл данных, положенный рядом с install.sh, загрузится при первом запуске бота
++if [[ -f "$SRC_DIR/users_data.json" && ! -f "$DATA_DIR/users_data.json" ]]; then
++  install -m 600 "$SRC_DIR/users_data.json" "$DATA_DIR/users_data.json"
++  info "Найден users_data.json — данные пользователей будут восстановлены."
++fi
++
+ # Отдельный пользователь без прав root
+ id kylt >/dev/null 2>&1 || useradd --system --home "$APP_DIR" --shell /usr/sbin/nologin kylt
+ chown -R kylt:kylt "$APP_DIR" "$DATA_DIR"
+@@ -340,5 +346,7 @@ cat <<INFO
+   nano $ENV_FILE                    # токены и ключи (затем перезапустить бота)
+ 
+ Заказы VPN: $DATA_DIR/vpn.db
++Файл данных для переезда: $DATA_DIR/users_data.json (копия приходит админу в Telegram)
++Админ-панель: команда /admin в боте
+ Сообщения об оплатах и ошибках выдачи получает ID $ADMIN_ID (нажмите /start в боте).
+ INFO
+\ No newline at end of file
