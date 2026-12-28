@@ -184,6 +184,12 @@ rsync -a --delete \
   "$SRC_DIR/bot" "$SRC_DIR/project" "$APP_DIR/"
 
 
+# переезд: файл данных, положенный рядом с install.sh, загрузится при первом запуске бота
+if [[ -f "$SRC_DIR/users_data.json" && ! -f "$DATA_DIR/users_data.json" ]]; then
+  install -m 600 "$SRC_DIR/users_data.json" "$DATA_DIR/users_data.json"
+  info "Найден users_data.json — данные пользователей будут восстановлены."
+fi
+
 # Отдельный пользователь без прав root
 id kylt >/dev/null 2>&1 || useradd --system --home "$APP_DIR" --shell /usr/sbin/nologin kylt
 chown -R kylt:kylt "$APP_DIR" "$DATA_DIR"
@@ -340,5 +346,7 @@ cat <<INFO
   nano $ENV_FILE                    # токены и ключи (затем перезапустить бота)
 
 Заказы VPN: $DATA_DIR/vpn.db
+Файл данных для переезда: $DATA_DIR/users_data.json (копия приходит админу в Telegram)
+Админ-панель: команда /admin в боте
 Сообщения об оплатах и ошибках выдачи получает ID $ADMIN_ID (нажмите /start в боте).
 INFO
