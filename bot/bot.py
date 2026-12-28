@@ -61,10 +61,12 @@ WELCOME = (
 # код тарифа: (название, месяцев, цена в рублях)
 TARIFFS = {
     "1m": ("1 Месяц", 1, 200),
-    "3m": ("3 Месяца", 3, 299),
-    "5m": ("5 Месяцев", 5, 499),
-    "1y": ("1 Год", 12, 1067),
+    "3m": ("3 Месяца", 3, 580),
+    "6m": ("6 Месяцев", 6, 1100),
+    "1y": ("1 Год", 12, 1980),
 }
+# снятые с продажи тарифы: нужны, чтобы выдать ключ по ранее созданным счетам
+OLD_TARIFFS = {"5m": ("5 Месяцев", 5, 499)}
 
 # промокод и скидка в процентах; число активаций не ограничено
 PROMO = "KYLT"
@@ -221,7 +223,7 @@ async def grant(order) -> dict:
     target = order["target_expire"]
     if not target:
         owed = one("SELECT MAX(target_expire) t FROM orders WHERE tg_id=? AND status='paid'", tg_id)["t"] or 0
-        target = add_months(max(time.time(), current, owed), TARIFFS[order["tariff"]][1])
+        target = add_months(max(time.time(), current, owed), {**OLD_TARIFFS, **TARIFFS}[order["tariff"]][1])
         run("UPDATE orders SET target_expire=? WHERE id=?", target, order["id"])
     body = {"expireAt": to_iso(max(target, current)), "status": "ACTIVE"}
     if user is None:
@@ -331,7 +333,7 @@ async def process(bot: Bot, order_id: int) -> str:
             return "paid"
         run("UPDATE orders SET status='done' WHERE id=?", order_id)
     await notify(bot, order["tg_id"], promo(key_text(user, "✅ Оплата получена!"), order["tg_id"]), key_kb(user))
-    name, _, price = TARIFFS[order["tariff"]]
+    name, _, price = {**OLD_TARIFFS, **TARIFFS}[order["tariff"]]
     price = order["amount"] or price
     if ADMIN_ID:
         await notify(bot, ADMIN_ID, f"💰 Оплата VPN: {name}, {price} ₽, клиент {order['tg_id']}")
