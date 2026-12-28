@@ -5,6 +5,8 @@
   «Записаться» — онлайн-запись YCLIENTS;
   «Наш VPN»    — тарифы, оплата через Platega, выдача ключа из панели Remnawave.
 
+/admin — админ-панель (admin.py), файл данных для переезда — storage.py.
+
 Промокод KYLT (-50%) активируется кнопкой или по ссылке https://t.me/<бот>?start=KYLT
 и сохраняется за клиентом. Админ может получить ссылку командой /link.
 
@@ -16,6 +18,7 @@ import html
 import logging
 import os
 import sqlite3
+import sys
 import time
 from datetime import datetime, timezone
 from typing import Optional
@@ -29,6 +32,8 @@ from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.types import (
     BotCommand, CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message,
 )
+
+import admin
 
 log = logging.getLogger("KYLT")
 
@@ -320,6 +325,13 @@ async def process(bot: Bot, order_id: int) -> str:
             order = one("SELECT * FROM orders WHERE id=?", order_id)
         if order["status"] != "paid":
             return order["status"]
+        if admin.is_blocked(order["tg_id"]):
+            # деньги получены, но VPN заблокированному не включаем: решает админ
+            if not order["admin_warned"] and ADMIN_ID:
+                run("UPDATE orders SET admin_warned=1 WHERE id=?", order_id)
+                await notify(bot, ADMIN_ID, f"⚠️ Заблокированный клиент {order['tg_id']} оплатил заказ {order_id}. "
+                                            "Ключ не выдан: разблокируйте его или верните деньги.")
+            return "paid"
         try:
             user = await grant(order)
         except Exception as e:
@@ -384,7 +396,7 @@ async def send_activated(message: Message, uid: int):
 @router.message(Command("link"))
 async def cmd_link(message: Message, bot: Bot):
     uid = message.from_user.id
-    if str(uid) != ADMIN_ID:
+    if not admin.is_admin(uid):
         await message.answer(promo(WELCOME, uid), reply_markup=main_kb())
         return
     me = await bot.me()
@@ -564,6 +576,11 @@ async def main():
     http = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30))
     bot = Bot(BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
     dp = Dispatcher()
+    admin.setup(sys.modules[__name__])
+    gate = admin.Gatekeeper()
+    dp.message.outer_middleware(gate)
+    dp.callback_query.outer_middleware(gate)
+    dp.include_router(admin.router)   # раньше основного: там обработчики «на всё остальное»
     dp.include_router(router)
     try:
         await bot.set_my_commands([BotCommand(command="start", description="Главное меню")])
@@ -574,12 +591,13 @@ async def main():
         log.info("Ссылка со скидкой: https://t.me/%s?start=%s", (await bot.me()).username, PROMO)
     except Exception as e:
         log.warning("не удалось получить имя бота: %s", e)
-    task = asyncio.create_task(payment_loop(bot))
+    tasks = [asyncio.create_task(payment_loop(bot)), asyncio.create_task(admin.backup_loop(bot))]
     log.info("✅ Бот запущен")
     try:
         await dp.start_polling(bot)
     finally:
-        task.cancel()
+        for task in tasks:
+            task.cancel()
         await http.close()
 
 
